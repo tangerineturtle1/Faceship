@@ -3296,6 +3296,31 @@ Known risks to look at there:
 - A fault is reported on Rust's signal stack (about 8 KiB, less the kernel's frame). A stack
   overflow's report fitted under WSL 1, but a processor with AVX-512 has a larger frame.
 
+### Steam
+
+`sb4 steam` (`tools/sb4/src/steam.rs`), and the setup program where Steam is found, add the
+launcher to Steam as a non-Steam game, so that Big Picture and the Steam Deck's Game Mode start
+it. It writes an entry in every Steam user's `config/shortcuts.vdf`, the binary file Steam's own
+"Add a Non-Steam Game" writes, in every Steam folder found. Not the Flatpak Steam's: its
+sandbox cannot see or start a launcher in the home folder, so it would list a game that does not
+start. An entry for the same program is updated instead of doubled, keeping what the
+player set on it (launch options, collections); other entries are kept as they are, the file
+before the first run is kept as `shortcuts.vdf.bak`, and a file that is not as Steam writes it (cut short,
+text that is not UTF-8) is left alone. Steam keeps the list in memory while it runs and writes
+it over the file, so nothing is written while Steam runs: the player is asked to close it
+first (on Windows its registry's process id, checked alive; on Linux its `steam.pid`). In the
+setup program that is a note at the end, and running the setup again adds it (its question says
+Steam has to be closed by then); `sb4 steam` in a checkout. On Linux the icon is the PNG
+beside the launcher, as Steam takes no icon from a Linux program; on Windows, the launcher
+itself. Not on macOS, where the launcher is an app. The format and its rules are ported from
+mkw-recomp's `tools/prepare/steam.py` (MIT).
+
+Tried on CachyOS with a stand-in Steam folder: the file it writes reads back with ValvePython's
+`vdf`, the app id is Steam's (CRC-32 of the quoted program and the name, top bit set), and a
+file made with `vdf` keeps its other entry and tags while ours is replaced; with a pid file of
+a live process it writes nothing and says to close Steam; the installed Steam reached through
+`~/.steam/steam` gets the entry once. Not tried with a real Steam client.
+
 ## macOS
 
 The macOS port (Apple Silicon) came in on its own branch, `macos-port`, whose commit says what

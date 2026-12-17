@@ -213,6 +213,15 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
         println!("Built as they come: {}.", parts.join("; "));
     }
     let shortcuts = cfg!(windows) && !args.flags.contains_key("no-shortcuts") && ask.yes("Put Starship on the desktop and in the Start menu?", true);
+    let steam = !args.flags.contains_key("no-steam")
+        && crate::steam::found()
+        && ask.yes(
+            &format!(
+                "Steam is on this PC: add {} to it as a non-Steam game, for Big Picture and the Steam Deck's Game Mode? (Steam has to be closed when the setup ends.)",
+                crate::steam::NAME
+            ),
+            true,
+        );
 
     // Room for all of it, before any of it starts.
     let mut need = build::needed_gb(&root, &wanted);
@@ -262,6 +271,15 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
 
     if shortcuts {
         add_shortcuts(&root);
+    }
+    if steam {
+        match crate::steam::add_launcher(&root) {
+            Ok(said) => println!("{said}"),
+            Err(e) if e == crate::steam::RUNNING => {
+                println!("note: {} was not added to Steam: {e}, then run this setup again (it keeps what it built)", crate::steam::NAME)
+            }
+            Err(e) => println!("note: {} was not added to Steam: {e}", crate::steam::NAME),
+        }
     }
     heading("Done");
     let launcher = launcher_path(&root);

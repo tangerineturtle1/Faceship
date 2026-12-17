@@ -24,6 +24,7 @@ mod bundle;
 mod gui;
 mod sdl;
 mod setup;
+mod steam;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
@@ -74,13 +75,14 @@ USAGE:
                                                   one program at a time; --dry-run says what would be
                                                   built and builds nothing
   sb4 setup [disc-image | extracted-dir] [--out <dir>] [--common-key <file>] [--no-shortcuts]
-            [--no-start] [--yes] [build's options]
+            [--no-steam] [--no-start] [--yes] [build's options]
                                                   Everything at once, asking first: get Rust and the
                                                   system's build tools where they are missing, put
                                                   the game's files in extracted/ (from a disc image,
                                                   or a folder, found by itself beside this program or
                                                   in Downloads, Desktop or Documents), build as
-                                                  `sb4 build` does, add shortcuts (Windows) and start
+                                                  `sb4 build` does, add shortcuts (Windows) and
+                                                  the Steam entry (where Steam is found) and start
                                                   the launcher. The release's setup program (sb4 with
                                                   the release's source in it) does this when started
                                                   with nothing, first unpacking Starship into a folder
@@ -99,6 +101,10 @@ USAGE:
   sb4 hd-pack [extracted-dir] [--model <name>] [--limit <n>]
                                                   Make or update the HD texture pack (hd/pack) alone:
                                                   every texture upscaled 4x per side on the GPU
+  sb4 steam                                       Add the launcher to Steam as a non-Steam game, for
+                                                  every Steam user on this PC (Big Picture, the Steam
+                                                  Deck's Game Mode); an entry for it is replaced, not
+                                                  doubled. Steam shows it after a restart
   sb4 sdl                                         Put SDL3.dll beside the game alone (Windows): the
                                                   official SDL release, downloaded once into sdl/,
                                                   for PlayStation and Switch pads' motion, touchpad
@@ -116,7 +122,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "no-shortcuts", "no-start", "yes"];
+const SWITCHES: &[&str] = &["hd", "no-hd", "dlss", "no-dlss", "fsr", "no-fsr", "xess", "no-xess", "no-kits", "sequential", "dry-run", "no-desktop", "no-shortcuts", "no-steam", "no-start", "yes"];
 
 /// Flags that take a value.
 const VALUED: &[&str] = &["common-key", "out", "parts", "config", "from", "to", "list", "model", "limit"];
@@ -287,6 +293,14 @@ fn run(raw: &[String]) -> AnyResult<()> {
             }
             let root = checkout_root()?;
             Ok(sdl::place(&root.join("sdl"), &sdl_dirs(&root))?)
+        }
+        "steam" => {
+            match steam::add_launcher(&checkout_root()?) {
+                Ok(said) => println!("{said}"),
+                Err(e) if e == steam::RUNNING => return Err(format!("{e}, then run `sb4 steam` again").into()),
+                Err(e) => return Err(e.into()),
+            }
+            Ok(())
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
