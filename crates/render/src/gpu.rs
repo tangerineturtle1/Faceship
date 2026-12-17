@@ -1125,7 +1125,8 @@ impl KitNeeds for crate::kits::dlss::Dlss {
     }
 
     fn device_proc_addr(&self) -> Option<vk::PFN_vkGetDeviceProcAddr> {
-        Some(self.device_proc_addr())
+        // (Streamline's on Windows; none on Linux, where the swapchain stays the game's own.)
+        self.device_proc_addr().into()
     }
 
     fn instance_proc_addr(&self) -> Option<vk::PFN_vkGetInstanceProcAddr> {

@@ -1427,8 +1427,10 @@ impl Pages<'_> {
                 self.settings.graphics.upscale_quality = qualities[i];
             }
             let graphics = &self.settings.graphics;
-            let note = if !host.kits.offers(graphics.upscaler) && !cfg!(windows) {
-                "The upscalers' kits are Windows programs: here the game is drawn without one."
+            // (The kits are Windows programs, but for DLSS's on Linux.)
+            let runs_here = graphics.upscaler.kit().is_none_or(sb4_hd::kit_runs_here);
+            let note = if !host.kits.offers(graphics.upscaler) && !runs_here {
+                "This upscaler's kit is a Windows program: here the game is drawn without it."
             } else if !host.kits.offers(graphics.upscaler) {
                 match graphics.upscaler {
                     Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",

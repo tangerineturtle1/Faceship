@@ -40,6 +40,10 @@ objc2-quartz-core = { version = "0.2", features = ["CALayer", "CAMetalLayer", "C
 # The Linux window, keyboard and mouse.
 sb4-sdl = { path = "../sdl" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Loading the NVIDIA driver's NGX, which runs DLSS on Linux (`src/kits/dlss_ngx.rs`).
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

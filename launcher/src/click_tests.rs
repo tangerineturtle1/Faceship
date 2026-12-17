@@ -702,7 +702,8 @@ fn graphics_page_controls_change_the_settings() {
     assert_eq!(h.state.settings.audio.master_volume, 0.3);
 }
 
-/// Off Windows the kits are Windows programs, so none is offered, fetched or not.
+/// Off Windows the kits are Windows programs, so none is offered, fetched or not (DLSS's on
+/// Linux aside: see `dlss_is_offered_on_linux`).
 #[cfg(not(windows))]
 #[test]
 fn no_upscaler_is_offered_off_windows() {
@@ -715,6 +716,28 @@ fn no_upscaler_is_offered_off_windows() {
     h.open_settings(Tab::Graphics);
     assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no upscaler row");
     assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no Ray Reconstruction");
+}
+
+/// On Linux DLSS's kit is offered where it was fetched and there is an NVIDIA card: its
+/// upscaler, with Ray Reconstruction for the path tracer, but no frame generation.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn dlss_is_offered_on_linux() {
+    let mut h = Harness::new("dlss-linux");
+    let kits = h.game.join("kits");
+    std::fs::create_dir_all(kits.join("dlss")).unwrap();
+    std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    // (Windows' frame generation plugin, were it there, is not Linux's.)
+    std::fs::write(kits.join("dlss").join("sl.dlss_g.dll"), b"").unwrap();
+    h.state.kits = Some(kits);
+    h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
+    h.state.ray_tracing = true;
+    h.open_settings(Tab::Graphics);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_some(), "an upscaler row");
+    h.click(Id::new("path_tracing").with(1usize));
+    h.frame(vec![]);
+    assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_some(), "Ray Reconstruction");
+    assert!(h.ctx.read_response(Id::new("frame_generation").with(1usize)).is_none(), "no frame generation");
 }
 
 #[cfg(windows)]
@@ -747,7 +770,7 @@ fn an_upscaler_is_offered_once_its_kit_is_fetched_and_then_stands_in_for_msaa() 
 
 /// DLSS is offered where its kit was fetched and there is an NVIDIA card; NVIDIA is credited
 /// wherever its kit is.
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 #[test]
 fn dlss_is_offered_with_its_kit_on_an_nvidia_card_and_credited_with_its_kit() {
     let mut h = Harness::new("dlss");
@@ -792,7 +815,7 @@ fn path_tracing_is_offered_where_a_card_traces_rays() {
     assert!(!h.state.settings.graphics.path_tracing);
     // DLSS Ray Reconstruction denoises it where DLSS is offered (on by default, for DLSS).
     assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no DLSS, no Ray Reconstruction");
-    if !cfg!(windows) {
+    if !sb4_hd::kit_runs_here("dlss") {
         return;
     }
     let kits = h.game.join("kits");

@@ -12,7 +12,7 @@ use crate::state::{Focus, Screen, State};
 use crate::ui::widgets::{self, Kind, MenuItem, Rows, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color};
 use eframe::egui::{Color32, Id, Rect, Ui, pos2, vec2};
-use sb4_hd::choices::{DLSS_DOWNLOAD, DLSS_NOTICE, HD_TIME, Part};
+use sb4_hd::choices::{DLSS_DOWNLOAD, DLSS_GIVES, DLSS_NOTICE, HD_TIME, Part};
 use sb4_look::page;
 use sb4_look::settings::{message_box, message_rect};
 use sb4_settings::UpdateFollow;
@@ -202,9 +202,9 @@ impl State {
             wrapped(ui, cx, rows, &hd, color::DIM);
             pair(ui, cx, rows, "NVIDIA DLSS", on_off(wanted.dlss), color::TEXT);
             let dlss = if wanted.dlss {
-                format!("An update fetches NVIDIA's DLSS kit once ({DLSS_DOWNLOAD}): DLSS upscaling with Ray Reconstruction, frame generation and Reflex, for GeForce RTX cards.")
+                format!("An update fetches NVIDIA's DLSS kit once ({DLSS_DOWNLOAD}): {DLSS_GIVES}, for GeForce RTX cards.")
             } else {
-                format!("An update does not fetch NVIDIA's DLSS kit ({DLSS_DOWNLOAD}: DLSS upscaling with Ray Reconstruction, frame generation and Reflex, for GeForce RTX cards). A kit already fetched stays in use.")
+                format!("An update does not fetch NVIDIA's DLSS kit ({DLSS_DOWNLOAD}: {DLSS_GIVES}, for GeForce RTX cards). A kit already fetched stays in use.")
             };
             wrapped(ui, cx, rows, &dlss, color::DIM);
             wrapped(ui, cx, rows, DLSS_NOTICE, color::FAINT);

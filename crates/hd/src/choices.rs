@@ -63,11 +63,28 @@ impl Part {
 
 /// What must be said where DLSS is chosen: NVIDIA's own terms, and what its programs do at each
 /// start of the game (see PLAN.md, "Upscalers").
+#[cfg(not(target_os = "linux"))]
 pub const DLSS_NOTICE: &str = "NVIDIA's programs come under NVIDIA's own licences, which come with them in hd/kits/dlss. While DLSS is on in the game, NVIDIA's driver updater runs at each start and contacts NVIDIA.";
+/// (On Linux the driver's NGX starts its updater, `nvidia-ngx-updater`, which downloads only
+/// where the system's NGX configuration allows it: off unless `allow_ngx_updater` is set, as
+/// NVIDIA's driver README says.)
+#[cfg(target_os = "linux")]
+pub const DLSS_NOTICE: &str = "NVIDIA's programs come under NVIDIA's own licences, which come with them in hd/kits/dlss. While DLSS is on in the game, NVIDIA's driver updater runs at each start; it contacts NVIDIA only where the system's NGX configuration allows it (allow_ngx_updater in nvidia-ngx-conf.json).";
 
 /// What the DLSS kit downloads, for the launcher to say (`sb4-kits` has a test that it is what the
-/// kit's table says).
+/// kit's table says): Streamline's release on Windows, DLSS's Linux programs on Linux.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub const DLSS_DOWNLOAD: &str = "276 MB";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub const DLSS_DOWNLOAD: &str = "108 MB";
+
+/// What the DLSS kit gives, in a few words: on Linux no frame generation (nor Streamline's
+/// Reflex: the game's own is used).
+pub const DLSS_GIVES: &str = if cfg!(windows) {
+    "DLSS upscaling with Ray Reconstruction (the path tracer's denoiser), frame generation and Reflex"
+} else {
+    "DLSS upscaling with Ray Reconstruction (the path tracer's denoiser)"
+};
 
 /// How long the HD texture pack takes, in a few words.
 pub const HD_TIME_SHORT: &str = "about 50 minutes on a fast graphics card, much longer on a slow one";

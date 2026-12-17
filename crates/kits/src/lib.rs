@@ -9,11 +9,14 @@
 //! `sb4 build` fetches the kits the player chose ([`Kit::used`] says which the game has bindings
 //! for); `sb4 kits --all` fetches every one, to write bindings against.
 //!
-//! NVIDIA DLSS comes through NVIDIA Streamline (MIT), whose release has NVIDIA's signed programs
+//! NVIDIA DLSS comes, on Windows, through NVIDIA Streamline (MIT), whose release has NVIDIA's signed programs
 //! in it: its super resolution, Ray Reconstruction (the path tracer's denoiser), and its frame
 //! generation with the Reflex and PC latency plugins that needs. The kit is fetched on the
 //! user's yes, and kept apart from the game: a separate, optional folder, never in the
-//! repository or linked into the game.
+//! repository or linked into the game. On Linux (x86-64) the DLSS kit is instead DLSS's own
+//! Linux programs from NVIDIA's DLSS SDK, which the NVIDIA driver's NGX runs (see `DLSS`); the
+//! other kits are Windows programs, which the game uses on Windows only
+//! ([`sb4_hd::kit_runs_here`]).
 //!
 //! Frame generation comes with the kits: AMD's FSR 3 with FidelityFX (its program replaces the
 //! game's swapchain while it is on), NVIDIA's with Streamline (its plugin hooks the swapchain's
@@ -121,43 +124,86 @@ pub const KITS: &[Kit] = &[
         },
         used: true,
     },
-    Kit {
-        id: "dlss",
-        about: "NVIDIA Streamline SDK 2.14.16 (DLSS super resolution, Ray Reconstruction, and frame generation with Reflex, Vulkan), NVIDIA's signed programs under their licences",
-        source: Source::Archive {
-            archive: File {
-                name: "streamline-sdk-v2.14.16.zip",
-                url: "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
-                size: 276016170,
-                check: Check::Sha256("32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"),
-            },
-            // Streamline (its interposer and common plugin), its DLSS plugins (super resolution,
-            // and Ray Reconstruction: `sl.dlss_d`), NVIDIA's programs for both, its frame
-            // generation plugin and DLSS-G itself, the Reflex and PC latency plugins it needs, and
-            // their licences (NGX's, as `nvngx_dlss.license.txt`, is for both of NVIDIA's DLSS
-            // programs: the archive has no other): the release programs, not the development
-            // ones beside them. (A kit fetched before Ray Reconstruction is put together again
-            // from the archive kept in `downloads`: its stamp, and its files, are not this kit's.)
-            take: &[
-                "bin/x64/sl.interposer.dll",
-                "bin/x64/sl.common.dll",
-                "bin/x64/sl.dlss.dll",
-                "bin/x64/sl.dlss_d.dll",
-                "bin/x64/nvngx_dlss.dll",
-                "bin/x64/nvngx_dlssd.dll",
-                "bin/x64/nvngx_dlss.license.txt",
-                "bin/x64/sl.dlss_g.dll",
-                "bin/x64/nvngx_dlssg.dll",
-                "bin/x64/sl.reflex.dll",
-                "bin/x64/sl.pcl.dll",
-                "bin/x64/reflex.license.txt",
-                "license.txt",
-                "3rd-party-licenses.md",
-            ],
-        },
-        used: true,
-    },
+    DLSS,
 ];
+
+/// NVIDIA DLSS on Windows: through NVIDIA Streamline.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+const DLSS: Kit = Kit {
+    id: "dlss",
+    about: "NVIDIA Streamline SDK 2.14.16 (DLSS super resolution, Ray Reconstruction, and frame generation with Reflex, Vulkan), NVIDIA's signed programs under their licences",
+    source: Source::Archive {
+        archive: File {
+            name: "streamline-sdk-v2.14.16.zip",
+            url: "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+            size: 276016170,
+            check: Check::Sha256("32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"),
+        },
+        // Streamline (its interposer and common plugin), its DLSS plugins (super resolution,
+        // and Ray Reconstruction: `sl.dlss_d`), NVIDIA's programs for both, its frame
+        // generation plugin and DLSS-G itself, the Reflex and PC latency plugins it needs, and
+        // their licences (NGX's, as `nvngx_dlss.license.txt`, is for both of NVIDIA's DLSS
+        // programs: the archive has no other): the release programs, not the development
+        // ones beside them. (A kit fetched before Ray Reconstruction is put together again
+        // from the archive kept in `downloads`: its stamp, and its files, are not this kit's.)
+        take: &[
+            "bin/x64/sl.interposer.dll",
+            "bin/x64/sl.common.dll",
+            "bin/x64/sl.dlss.dll",
+            "bin/x64/sl.dlss_d.dll",
+            "bin/x64/nvngx_dlss.dll",
+            "bin/x64/nvngx_dlssd.dll",
+            "bin/x64/nvngx_dlss.license.txt",
+            "bin/x64/sl.dlss_g.dll",
+            "bin/x64/nvngx_dlssg.dll",
+            "bin/x64/sl.reflex.dll",
+            "bin/x64/sl.pcl.dll",
+            "bin/x64/reflex.license.txt",
+            "license.txt",
+            "3rd-party-licenses.md",
+        ],
+    },
+    used: true,
+};
+
+/// A file of NVIDIA's DLSS SDK at its tag v310.9.16, as GitHub serves it.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+macro_rules! dlss_sdk {
+    ($path:literal) => {
+        concat!("https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/", $path)
+    };
+}
+
+/// NVIDIA DLSS on Linux: Streamline has no Linux release, so the game runs DLSS through NGX,
+/// which comes with NVIDIA's Linux driver (`libnvidia-ngx.so.1`), and it loads these, DLSS's own
+/// Linux programs from NVIDIA's DLSS SDK: super resolution and Ray Reconstruction (no frame
+/// generation, which NGX on Linux has only for an application presenting its pictures itself).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const DLSS: Kit = Kit {
+    id: "dlss",
+    about: "NVIDIA DLSS SDK 310.9.16 for Linux (DLSS super resolution and Ray Reconstruction, run by the NVIDIA driver's NGX, Vulkan), NVIDIA's programs under the NVIDIA RTX SDKs licence",
+    source: Source::Files(&[
+        File {
+            name: "libnvidia-ngx-dlss.so.310.9.16",
+            url: dlss_sdk!("lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16"),
+            size: 59481944,
+            check: Check::GitBlob("c0d8c62499ba768b125243a975dd8bc861d46dee"),
+        },
+        File {
+            name: "libnvidia-ngx-dlssd.so.310.9.16",
+            url: dlss_sdk!("lib/Linux_x86_64/rel/libnvidia-ngx-dlssd.so.310.9.16"),
+            size: 48238232,
+            check: Check::GitBlob("67670efa30ef264066013468b8ebca73bc1c44e0"),
+        },
+        File {
+            name: "LICENSE.txt",
+            url: dlss_sdk!("LICENSE.txt"),
+            size: 26620,
+            check: Check::GitBlob("80756566d773cdac55179c5ae16c4495df7f73b5"),
+        },
+    ]),
+    used: true,
+};
 
 pub fn find(id: &str) -> Option<&'static Kit> {
     KITS.iter().find(|k| k.id == id)
@@ -421,6 +467,11 @@ mod tests {
         let Some(Kit { source: Source::Files(files), .. }) = find("fsr") else { panic!("FSR's kit is fetched file by file") };
         let program = sb4_hd::frame_generation_program("fsr").unwrap();
         assert!(files.iter().any(|f| f.name == program), "{program}");
+        // (DLSS's kit on Linux has no frame generation.)
+        if !cfg!(windows) {
+            assert_eq!(sb4_hd::frame_generation_program("dlss"), None);
+            return;
+        }
         let Some(Kit { source: Source::Archive { take, .. }, .. }) = find("dlss") else { panic!("DLSS's kit is taken from an archive") };
         let program = sb4_hd::frame_generation_program("dlss").unwrap();
         // DLSS-G's plugin, and what it loads: DLSS-G itself, Reflex and PCL.
