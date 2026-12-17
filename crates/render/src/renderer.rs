@@ -2429,6 +2429,15 @@ fn blended_by_alpha(state: &RenderState, six_bits: bool) -> u32 {
     }
 }
 
+/// Development aid: a picture asked for from outside (`shot PATH` on the game's control
+/// channel), written for the next game frame drawn, as a dumped frame is.
+static SHOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Writes the next game frame drawn to `path` as a PNG, as `--dump-frames` writes one.
+pub fn shoot(path: PathBuf) {
+    *SHOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+}
+
 /// Development aid, `SB4_DUMP_ONLY=<from>-<to>,...`: of the frames a run dumps, only these.
 fn dump_only(number: u64) -> bool {
     static RANGES: std::sync::OnceLock<Option<Vec<(u64, u64)>>> = std::sync::OnceLock::new();
@@ -4876,12 +4885,17 @@ impl Renderer {
         if game && queries == vk::QueryPool::null() {
             self.gpu_ms = None;
         }
-        let dump_this = (first_time || self.dump_as.is_some())
+        // (Looked at, not taken: it is taken once written, so a frame that fails on the way
+        // leaves it to the next.)
+        let shot = if matches!(pass, Pass::Game) && first_time { SHOT.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { None };
+        // A frame for the dump folder, and one read back at all (that, or a shot).
+        let dump_wanted = (first_time || self.dump_as.is_some())
             && match pass {
                 Pass::Game => self.dumps(frame.picture),
                 Pass::Preview => self.settings.dump.is_some(),
                 Pass::Eye { .. } => false,
             };
+        let dump_this = shot.is_some() || dump_wanted;
         // HDR: the game's interface's draws, kept apart from its world (where the picture is
         // shown or written out: nothing else reads it). For a frame's first drawing, once its
         // textures are in (they change which are framebuffer copies, which the kinds go by);
@@ -5322,7 +5336,7 @@ impl Renderer {
                         None => None,
                     };
                     // (Development aid: with a dumped frame, its motion vectors too.)
-                    if let (Some(_), true) = (upscaled, dump_this) {
+                    if let (Some(_), true) = (upscaled, dump_wanted) {
                         motion_dumped = self.read_motion(cmd)?;
                     }
                     // The interface, which was left out of the scene, goes over the upscaled
@@ -5723,7 +5737,24 @@ impl Renderer {
                 let _ = read.reply.try_send(self.copy_back.read(end)[offset..].to_vec());
             }
         }
-        if let (Some((w, h, pixels)), Some(dump)) = (dumped, &self.settings.dump) {
+        match (dumped, shot) {
+            (Some((w, h, pixels)), Some(path)) => {
+                unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for the shot"))?;
+                match write_png(&path, w, h, self.readback.read((u64::from(w) * u64::from(h) * pixels.bytes()) as usize), pixels) {
+                    Ok(()) => eprintln!("ctl: shot {} written, frame {}", path.display(), frame.picture),
+                    Err(e) => eprintln!("ctl: shot {} not written: {e}", path.display()),
+                }
+                // Done with, unless another was asked for meanwhile.
+                let mut asked = SHOT.lock().unwrap_or_else(|e| e.into_inner());
+                if asked.as_ref() == Some(&path) {
+                    *asked = None;
+                }
+            }
+            // Nothing was read back this time: the next frame drawn takes it.
+            _ => {}
+        }
+        // (A frame that is both shot and dumped is written to both.)
+        if let (Some((w, h, pixels)), Some(dump), true) = (dumped, &self.settings.dump, dump_wanted) {
             unsafe { d.wait_for_fences(&[self.frames[f].fence], true, u64::MAX) }.map_err(vk_err("wait for dump"))?;
             let name = match pass {
                 Pass::Game => format!("frame-{:06}{}.png", frame.picture, self.dump_as.as_deref().unwrap_or("")),

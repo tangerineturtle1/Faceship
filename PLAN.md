@@ -3165,6 +3165,34 @@ about frame 2840): `--press A@f530 --press B@f530 --press LEFT@f770 --press RIGH
 --point 0.28,0.6@f1500 --press A@f1560 --point 0.5,0.78@f1800 --press A@f1860 --press A@f2300
 --press A@f2600`.
 
+**Commands to a running game.** With `SB4_CTL=<path>` in the environment, the game reads
+commands from that path, one per line, so that a run is looked at and steered where it is, by a
+person or an agent, instead of in a new run with other options (`game/app/src/ctl.rs`, after
+mkw-recomp's `ctl.c`). On Linux and macOS the path is a named pipe, made if missing
+(`echo frame > <path>`); on Windows a file whose lines the game takes and removes
+(`echo frame >> <path>`). Each command answers with a `ctl:` line in the log: `frame` (the last
+shown frame, as frame-numbered presses count them), `shot <file>` (the next game frame drawn, as
+a PNG, as `--dump-frames` writes one, with no dump folder needed), `press <frames> <buttons>
+[<held>]` (that many frames from now, the buttons, as `A` or `A+B`, pressed once, or held for
+that many frames; a hold that ends lets go only of its own buttons, not of what a `--hold`
+still holds) and `exit` (ends the game as closing its window does). The commands go by the
+window's frames, so `--headless` reads none. The channel's first line says the game's process
+(`ctl: reading commands from <path> (process <n>)`), and on Linux `SB4_PTRACER=<pid>` lets that
+process and its children read the game's stacks where Yama's `ptrace_scope` is 1 (most
+distributions), which otherwise lets only the game's parents in.
+
+**Watching a run.** `sb4 watch [--log <file>] [--match <text>]... -- <game> [<its options>]`
+runs the game with everything it prints in the log (`watch.log` by default) and says on the
+terminal only what changes what to do next, for a person or an agent who cannot sit and look
+at it (`tools/sb4/src/watch.rs`, after mkw-recomp's `tools/runner/watch.py`): the log's lines of
+a failure (a crash report, a panic, a lost graphics device) and of each `--match` text;
+`STALLED` when the frame has not moved on for 60 s while the game is not paused, with every
+thread's stack written beside the log by `gdb` on Linux; `BLACK` when the picture has stayed
+black for 2 minutes while frames come; and a last line with how the game ended. It asks through
+`SB4_CTL` (a pipe of its own, removed at the end, unless one is given), `frame` every 15 s and
+`shot` every 30 s, and passes `SB4_PTRACER` so that the stacks come out even when the game runs
+inside another program such as gamescope.
+
 **Path length.** Windows' linker cannot open files whose full path passes 260 characters. This
 workspace sits in a deep folder, so crates with long names (naga's `codespan-reporting`,
 winit's `unicode-segmentation`) push paths over the limit. The game build avoids them (shaders

@@ -4,6 +4,7 @@
 #[macro_use(eprintln)]
 extern crate sb4_runtime;
 
+mod ctl;
 mod hooks;
 mod messages;
 mod remote;
@@ -475,8 +476,35 @@ fn tap(bits: u32) {
     sb4_input::tap(bits & !SPIN);
 }
 
+/// The buttons held by every hold of a player, with `bits` taken up (`on`) or let go: a hold
+/// that ends does not let go of a button another one still holds (a `--hold`, or one of the
+/// game's control channel).
+/// (What is held is handed on with the counts still locked, so that two holds changing at once
+/// hand it on in the order they counted.)
+fn count_held(counts: &Mutex<[u32; 32]>, bits: u32, on: bool, apply: fn(u32)) -> u32 {
+    let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner());
+    for (_, count) in counts.iter_mut().enumerate().filter(|(bit, _)| bits >> bit & 1 != 0) {
+        *count = if on { *count + 1 } else { count.saturating_sub(1) };
+    }
+    let held = counts.iter().enumerate().fold(0u32, |held, (bit, &count)| if count > 0 { held | 1 << bit } else { held });
+    apply(held);
+    held
+}
+
+/// A hold of the first player's buttons begins (`on`) or ends; what is held then.
+fn hold_first(bits: u32, on: bool) -> u32 {
+    static COUNTS: Mutex<[u32; 32]> = Mutex::new([0; 32]);
+    count_held(&COUNTS, bits, on, sb4_input::hold)
+}
+
+/// A hold of the second player's buttons begins (`on`) or ends; what is held then.
+fn hold_second(bits: u32, on: bool) -> u32 {
+    static COUNTS: Mutex<[u32; 32]> = Mutex::new([0; 32]);
+    count_held(&COUNTS, bits, on, sb4_input::hold_second)
+}
+
 /// Holds the scripted buttons from their frame for their number of frames.
-fn script_holds(holds: &[Hold], shown: Arc<AtomicU64>, what: &'static str, apply: fn(u32)) {
+fn script_holds(holds: &[Hold], shown: Arc<AtomicU64>, what: &'static str, change: fn(u32, bool) -> u32) {
     if holds.is_empty() {
         return;
     }
@@ -484,17 +512,11 @@ fn script_holds(holds: &[Hold], shown: Arc<AtomicU64>, what: &'static str, apply
     let mut changes: Vec<(u64, u32, bool)> = holds.iter().flat_map(|h| [(h.at, h.bits, true), (h.at.saturating_add(h.frames), h.bits, false)]).collect();
     changes.sort_by_key(|&(frame, _, on)| (frame, on));
     std::thread::spawn(move || {
-        // How many holds have each button down, so that a hold ending does not let go of a button another one still holds.
-        let mut counts = [0u32; 32];
         for (frame, bits, on) in changes {
             while shown.load(Ordering::Relaxed) < frame {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            for (_, count) in counts.iter_mut().enumerate().filter(|(bit, _)| bits >> bit & 1 != 0) {
-                *count = if on { *count + 1 } else { count.saturating_sub(1) };
-            }
-            let held = counts.iter().enumerate().fold(0u32, |held, (bit, &count)| if count > 0 { held | 1 << bit } else { held });
-            apply(held);
+            let held = change(bits, on);
             eprintln!("[input] scripted {what} of {held:#x} from frame {frame}");
         }
     });
@@ -1420,8 +1442,8 @@ fn main() -> ExitCode {
     let shown = Arc::new(AtomicU64::new(0));
     if options.scripted() {
         sb4_input::scripted_only();
-        script_holds(&options.holds, shown.clone(), "hold", sb4_input::hold);
-        script_holds(&options.holds2, shown.clone(), "hold by the second player", sb4_input::hold_second);
+        script_holds(&options.holds, shown.clone(), "hold", hold_first);
+        script_holds(&options.holds2, shown.clone(), "hold by the second player", hold_second);
         script_positions(&options.points2, shown.clone(), "second pointer", |at| sb4_input::point_second(Some(at)));
         if let Some(frame) = options.leave2 {
             // After the last thing the second player is told to do, or it would come back.
@@ -1545,6 +1567,15 @@ fn main() -> ExitCode {
             eprintln!("no guest thread responded to the stop request; {}", sb4_render::drawing_now());
             sb4_render::exit(3);
         });
+    }
+    // (Development aid: commands to the running game, `ctl.rs`. They go by its window's frames,
+    // so there are none without one.)
+    if let Some(path) = std::env::var_os("SB4_CTL") {
+        if options.headless {
+            eprintln!("ctl: SB4_CTL needs the window: no commands are read with --headless");
+        } else {
+            ctl::start(PathBuf::from(path), shown.clone());
+        }
     }
 
     // The picture's shape: `--aspect`, else the settings' choice; "auto" takes the window's.
