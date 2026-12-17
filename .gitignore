@@ -13,6 +13,7 @@
 keys/
 common-key.bin
 /target-tools
+/build-tools
 /game/code
 /game/target
 /game/nand

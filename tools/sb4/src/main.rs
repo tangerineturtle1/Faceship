@@ -24,6 +24,8 @@ mod bundle;
 mod gui;
 mod sdl;
 mod setup;
+#[cfg(target_os = "linux")]
+mod toolchain;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 

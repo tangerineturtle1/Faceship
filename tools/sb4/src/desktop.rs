@@ -104,6 +104,16 @@ pub fn sdl3(beside: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The SDL 3 the Steam client brings for itself (64-bit, built for an old glibc, so that it runs
+/// on any system Steam does), for a system that has none of its own, as SteamOS may not.
+pub fn steams_sdl3() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    [home.join(".local/share/Steam"), home.join(".steam/root"), home.join(".steam/steam")]
+        .into_iter()
+        .map(|steam| steam.join("ubuntu12_64").join("libSDL3.so.0"))
+        .find(|path| path.is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

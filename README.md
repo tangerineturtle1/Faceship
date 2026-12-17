@@ -106,7 +106,8 @@ or Documents folder, and start it:
 
 A small window opens, with everything on one page: your game (found by itself, or chosen with
 a button or dropped on the window), the Wii's common key if your image is encrypted, where
-FaceShip goes (a `FaceShip` folder in your home folder, unless you choose another), the optional
+FaceShip goes (the folder the setup program is in, unless you choose another; where that folder
+has other things in it too, such as your Downloads, a folder of its own in it), the optional
 parts (see [Building](#building)), and on Windows the desktop and Start menu shortcuts. It says
 what it installs first and how much room it needs. Press Install, and it works on its own,
 showing how far it has got:
@@ -114,11 +115,17 @@ showing how far it has got:
 1. It installs what building needs where it is missing: Rust (from rust-lang.org, checked
    against its checksum, and added to your PATH); on Windows, Microsoft's C++ build tools
    (through winget, about 5 GB); on Linux, the system's packages (the desktop asks for your
-   password); on macOS, Homebrew's packages.
+   password), or on SteamOS a C compiler in FaceShip's own folder (no password: see
+   [SteamOS](#steamos-steam-deck)); on macOS, Homebrew's packages.
 2. It unpacks FaceShip's source, which it carries, into its folder.
 3. It extracts your game into `extracted/` there.
 4. It builds the launcher and the game from your game's files, as `sb4 build` does.
-5. It adds the shortcuts. Then Play starts the launcher.
+5. It adds the shortcuts.
+6. It removes what only building used: the compiler's work in each `target` folder (the programs
+   stay) and on SteamOS its own C compiler. Your game's files, choices and HD pack stay. The next
+   setup, run to update, builds from the start again.
+
+Then Play starts the launcher.
 
 What it printed is kept in `setup-log.txt` in FaceShip's folder.
 
@@ -333,7 +340,8 @@ sudo pacman -S --needed base-devel systemd-libs vulkan-icd-loader sdl3          
 
 Ubuntu 24.04 and older have no SDL 3 package. Build SDL 3.2 or newer from
 [its source](https://github.com/libsdl-org/SDL/releases) and either install it, or put its
-`libSDL3.so.0` beside the game (`game/target/release`), where the game looks first.
+`libSDL3.so.0` beside the game (`game/target/release`), where the game looks first. Where the
+system has none, `sb4 build` puts the Steam client's own copy there, if Steam is installed.
 
 ```
 sh sb4.sh build                                   # builds the tools, then everything, from extracted/
@@ -363,6 +371,17 @@ What is different from Windows:
 - **VR.** OpenXR runtimes are found the Linux way: the file `XR_RUNTIME_JSON` names, else
   `active_runtime.x86_64.json` or `active_runtime.json` in `~/.config/openxr/1/`, then in
   `/etc/xdg/openxr/1/`. For example, Monado or SteamVR. It has not been tried with a headset.
+
+### SteamOS (Steam Deck)
+
+SteamOS keeps its system read-only, takes packages only with a password the Deck does not have
+at first, and loses them at its next update. So there the setup program installs nothing into
+the system: it fetches [Zig](https://ziglang.org) 0.14.1 (about 50 MB, checked against the
+checksum ziglang.org lists) into `build-tools/` in FaceShip's folder and builds with it. Zig's
+clang is the C compiler and linker. `build-tools/bin` also holds `ar`, `ranlib` and a
+`pkg-config` that knows only libudev, which comes from the system's own `libudev.so.1`. The setup
+program removes `build-tools/` once the build is done. In a checkout, `sh sb4.sh` and `sb4 build`
+use `build-tools/bin` when it is there.
 
 ## Playing
 

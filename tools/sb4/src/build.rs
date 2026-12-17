@@ -74,8 +74,9 @@ pub fn run_step(what: &str, dir: &Path, program: &str, args: &[&OsStr]) -> AnyRe
 }
 
 /// What a build's programs are started with beyond what they inherit: the short build folder
-/// for a checkout in a deep folder, and cargo's own folder on the path where cargo is not
-/// found on it.
+/// for a checkout in a deep folder, cargo's own folder on the path where cargo is not found on
+/// it, and on Linux Starship's own C compiler first on the path where setup put one
+/// (`toolchain.rs`).
 fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
     let mut env = Vec::new();
     if program == "cargo" {
@@ -86,7 +87,16 @@ fn child_env(dir: &Path, program: &str) -> Vec<(OsString, OsString)> {
             // `target`.
             env.push(("CARGO_BUILD_BUILD_DIR".into(), "{cargo-cache-home}/build/{workspace-path-hash}".into()));
         }
-        if let Some(path) = path_with_cargo() {
+        let path = path_with_cargo();
+        #[cfg(target_os = "linux")]
+        let path = match crate::toolchain::find(dir) {
+            Some(bin) => {
+                let path = path.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+                std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).ok()
+            }
+            None => path,
+        };
+        if let Some(path) = path {
             env.push(("PATH".into(), path));
         }
     }
@@ -957,6 +967,15 @@ fn icon_files(root: &Path) -> (PathBuf, PathBuf) {
 fn desktop(root: &Path, no_desktop: bool) {
     use crate::desktop;
     let (release, game_release) = (root.join("target").join("release"), root.join("game").join("target").join("release"));
+    if desktop::sdl3(&game_release).is_none()
+        && let Some(steams) = desktop::steams_sdl3()
+    {
+        // Beside the game, where it looks first: the copy stays when Steam updates its own.
+        match std::fs::create_dir_all(&game_release).and_then(|()| std::fs::copy(&steams, game_release.join("libSDL3.so.0"))) {
+            Ok(_) => println!("The system has no SDL 3: the Steam client's is put beside the game."),
+            Err(e) => println!("note: the Steam client's SDL 3 could not be put beside the game ({e})"),
+        }
+    }
     match desktop::sdl3(&game_release) {
         Some(found) => println!("The game's SDL 3: {}", found.display()),
         None => println!(

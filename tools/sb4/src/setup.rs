@@ -146,6 +146,10 @@ pub(crate) enum Install {
     /// The system's packages, with sudo: the program, then each command's arguments.
     #[cfg(target_os = "linux")]
     Packages { program: &'static str, commands: [&'static [&'static str]; 2] },
+    /// A C compiler of Starship's own in its folder (`toolchain.rs`), where the system cannot take
+    /// packages without a password (SteamOS).
+    #[cfg(target_os = "linux")]
+    Toolchain,
     /// Apple's command line tools: macOS installs them in a window of its own.
     #[cfg(target_os = "macos")]
     AppleTools,
@@ -238,7 +242,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     if !installs.is_empty() {
         heading("Installing what building needs");
         for install in &installs {
-            install.run()?;
+            install.run(&root)?;
         }
     }
     check_rust()?;
@@ -262,6 +266,10 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
 
     if shortcuts {
         add_shortcuts(&root);
+    }
+    if SOURCE.is_some() {
+        heading("Cleaning up");
+        clean_up(&root);
     }
     heading("Done");
     let launcher = launcher_path(&root);
@@ -343,19 +351,27 @@ fn place(args: &Args, ask: &Ask) -> AnyResult<(PathBuf, bool, bool)> {
     Ok((root, true, remember))
 }
 
-/// Where Starship goes unless the player says otherwise: beside this program when it is in a
-/// Starship folder already, else where the last setup put it, else Starship in the home folder.
+/// Where Starship goes unless the player says otherwise: the folder this program is run from
+/// (where it is put to install, or a Starship folder it is run from again to update), else where
+/// the last setup put it, else Starship in the home folder.
 pub(crate) fn suggested_folder() -> PathBuf {
     let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    here.filter(|dir| is_install(dir))
+    here.filter(|dir| dir.is_dir())
         .or_else(|| remembered_folder().filter(|dir| is_install(dir)))
         .unwrap_or_else(|| home().join("Starship"))
 }
 
 /// The folder Starship really goes in for a chosen one, and whether the source is unpacked there
 /// (not into a git checkout of Starship, which is built as it is). A folder with other things in
-/// it gets Starship in a folder of its own.
+/// it gets Starship in a folder of its own; this setup program in it is not one of them, so that
+/// the folder it is run from takes Starship itself.
 pub(crate) fn resolve_folder(chosen: &Path) -> Result<(PathBuf, bool), String> {
+    resolve_folder_beside(chosen, std::env::current_exe().ok().as_deref())
+}
+
+/// `resolve_folder`, with this program's own file (`own`) not counted among a folder's things.
+fn resolve_folder_beside(chosen: &Path, own: Option<&Path>) -> Result<(PathBuf, bool), String> {
+    let own = own.map(|file| file.canonicalize().unwrap_or_else(|_| file.to_path_buf()));
     let mut root = chosen.to_path_buf();
     if root.join(".git").exists() && is_checkout(&root) {
         return Ok((root, false));
@@ -367,7 +383,8 @@ pub(crate) fn resolve_folder(chosen: &Path) -> Result<(PathBuf, bool), String> {
             && !is_install(dir)
             && std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| {
                 let name = entry.file_name();
-                name != LOG && !LITTER.iter().any(|litter| name == *litter)
+                let mine = own.as_ref().is_some_and(|own| entry.path().canonicalize().is_ok_and(|path| path == *own));
+                name != LOG && !LITTER.iter().any(|litter| name == *litter) && !mine
             }))
     };
     if full(&root) {
@@ -789,6 +806,8 @@ impl Install {
             Install::CppIntoVisualStudio { .. } => "the C++ tools for your Visual Studio".into(),
             #[cfg(target_os = "linux")]
             Install::Packages { program, .. } => format!("the system's packages for building (with {program})"),
+            #[cfg(target_os = "linux")]
+            Install::Toolchain => "a C compiler in Starship's folder (Zig, about 50 MB; no password)".into(),
             #[cfg(target_os = "macos")]
             Install::AppleTools => "Apple's command line tools".into(),
             #[cfg(target_os = "macos")]
@@ -809,7 +828,7 @@ impl Install {
 }
 
 impl Install {
-    fn run(&self) -> AnyResult<()> {
+    fn run(&self, #[allow(unused_variables)] root: &Path) -> AnyResult<()> {
         match self {
             #[cfg(windows)]
             Install::BuildTools => {
@@ -864,7 +883,18 @@ impl Install {
                          newer: build it from https://github.com/libsdl-org/SDL/releases and install it. The build goes on.",
                     );
                 }
+                // Without a C compiler every crate with a build script fails to link, minutes into
+                // the build and with no word of why: stop here and say so instead.
+                if on_path("cc").is_none() {
+                    return Err(format!(
+                        "a C compiler is still missing, so the build cannot link: install the packages above with {program} \
+                         by hand (README.md, \"Building on Linux\"), then run setup again"
+                    )
+                    .into());
+                }
             }
+            #[cfg(target_os = "linux")]
+            Install::Toolchain => crate::toolchain::install(root)?,
             #[cfg(target_os = "macos")]
             Install::AppleTools => {
                 let _ = command("xcode-select").arg("--install").status();
@@ -1096,6 +1126,13 @@ fn linux_library(name: &str) -> bool {
         .any(|dir| Path::new(dir).join(name).exists())
 }
 
+/// Whether this is SteamOS (the Steam Deck's system), whose system folders are read-only.
+#[cfg(target_os = "linux")]
+fn steamos() -> bool {
+    on_path("steamos-readonly").is_some()
+        || std::fs::read_to_string("/etc/os-release").is_ok_and(|text| text.lines().any(|line| line.trim() == "ID=steamos"))
+}
+
 /// What the build and the game need from the system's packages, with the commands that install
 /// them, run (with sudo) on the player's yes. Without them the build goes on, and stops if they
 /// are needed.
@@ -1115,6 +1152,20 @@ fn plan_packages(ask: &Ask) -> Option<Install> {
         return None;
     }
     println!("Not found: {}.", missing.join(", "));
+    if steamos() {
+        // SteamOS's system is read-only, takes packages only with a password the Deck does not
+        // have at first, and loses them at its next update: the compiler goes in Starship's folder.
+        say(
+            "This is SteamOS, whose system takes no packages without a password. Setup puts a C compiler of Starship's \
+             own in Starship's folder instead: Zig's, from ziglang.org (about 50 MB). No password is asked for, nothing \
+             outside the folder changes, and it is removed once the build is done.",
+        );
+        if !ask.install("Fetch it now?") {
+            say("The build goes on without it, and stops where it needs a C compiler.");
+            return None;
+        }
+        return Some(Install::Toolchain);
+    }
     let (program, commands): (&'static str, [&'static [&'static str]; 2]) = if on_path("apt-get").is_some() {
         ("apt-get", [&["install", "-y", "build-essential", "pkg-config", "libudev-dev", "libvulkan1", "mesa-vulkan-drivers"], &["install", "-y", "libsdl3-0"]])
     } else if on_path("dnf").is_some() {
@@ -1356,6 +1407,54 @@ fn add_shortcuts(root: &Path) {
 #[cfg(not(windows))]
 fn add_shortcuts(_root: &Path) {}
 
+/// What the build leaves behind in a profile folder (`target/release`, say) that the programs
+/// beside it do not use: cargo's compiled crates, build scripts' output and its notes.
+const BUILD_LEFTOVERS: &[&str] = &["build", "deps", ".fingerprint", "incremental", "examples", ".cargo-lock"];
+
+/// Once a setup program's build is done: what only building used is removed, so that the folder
+/// keeps what plays (the programs, the game's files, the HD pack, the choices) and little else.
+/// That is cargo's work in each `target` folder (the programs in it stay), and on Linux Starship's
+/// own C compiler. The next setup, run to update, builds from the start again, which takes about
+/// as long as the first build.
+fn clean_up(root: &Path) {
+    let targets = [root.join("target"), root.join("game").join("target"), root.join("tools").join("hd-pack").join("target")];
+    let mut gone: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "linux")]
+    gone.push(root.join(crate::toolchain::DIR));
+    for target in &targets {
+        let Ok(profiles) = std::fs::read_dir(target) else { continue };
+        for profile in profiles.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            let Ok(entries) = std::fs::read_dir(&profile) else { continue };
+            for path in entries.flatten().map(|e| e.path()) {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if BUILD_LEFTOVERS.contains(&name.as_str()) || name.ends_with(".d") {
+                    gone.push(path);
+                }
+            }
+        }
+    }
+    let mut freed = 0u64;
+    for path in gone.iter().filter(|p| p.symlink_metadata().is_ok()) {
+        // Never through a link: only what is in the folder itself.
+        let size = size_of(path);
+        let removed = if path.symlink_metadata().is_ok_and(|m| m.is_dir()) { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        match removed {
+            Ok(()) => freed += size,
+            Err(e) => println!("note: {} could not be removed ({e})", path.display()),
+        }
+    }
+    println!("Removed what only building used: {:.1} GB.", freed as f64 / 1e9);
+}
+
+/// The bytes in `path` and below it, links counted as themselves.
+fn size_of(path: &Path) -> u64 {
+    let Ok(meta) = path.symlink_metadata() else { return 0 };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    std::fs::read_dir(path).map_or(0, |entries| entries.flatten().map(|e| size_of(&e.path())).sum())
+}
+
 /// Starts the launcher on its own, so that it stays when this program's window closes.
 pub(crate) fn start_launcher(launcher: &Path, root: &Path) -> std::io::Result<()> {
     // An app is started as the Finder starts one.
@@ -1462,6 +1561,42 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
         assert!(!remove_if_empty(&dir) && dir.join("notes.txt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_folder_the_setup_program_is_in_takes_starship_itself() {
+        let dir = std::env::temp_dir().join(format!("sb4-setup-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("Starship-Setup-v1.0.0-linux-x86_64");
+        std::fs::write(&program, b"x").unwrap();
+        // Only the program: Starship goes in the folder itself.
+        assert_eq!(resolve_folder_beside(&dir, Some(&program)), Ok((dir.clone(), true)));
+        // Another program's folder, or something else beside it: a folder of its own.
+        assert_eq!(resolve_folder_beside(&dir, None), Ok((dir.join("Starship"), true)));
+        std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+        assert_eq!(resolve_folder_beside(&dir, Some(&program)), Ok((dir.join("Starship"), true)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cleaning_up_keeps_the_programs_and_the_game() {
+        let root = std::env::temp_dir().join(format!("sb4-setup-clean-{}", std::process::id()));
+        let release = root.join("target").join("release");
+        let game = root.join("game").join("target").join("release");
+        for dir in [release.join("deps"), release.join("build").join("x"), game.join(".fingerprint"), game.join("incremental"), root.join("extracted").join("sys"), root.join("game").join("code")] {
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        for file in [release.join("deps").join("a.rlib"), release.join("sb4-launcher"), release.join("sb4-launcher.d"), game.join("sb4-game"), game.join("libSDL3.so.0"), root.join("extracted").join("sys").join("main.dol")] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        clean_up(&root);
+        for kept in [release.join("sb4-launcher"), game.join("sb4-game"), game.join("libSDL3.so.0"), root.join("extracted").join("sys").join("main.dol"), root.join("game").join("code")] {
+            assert!(kept.exists(), "{} was removed", kept.display());
+        }
+        for gone in [release.join("deps"), release.join("build"), release.join("sb4-launcher.d"), game.join(".fingerprint"), game.join("incremental")] {
+            assert!(!gone.exists(), "{} was kept", gone.display());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
