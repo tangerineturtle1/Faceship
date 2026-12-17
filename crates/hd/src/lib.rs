@@ -121,12 +121,29 @@ pub fn kit_fetched(kits: &Path, id: &str) -> bool {
     kits.join(id).join(KIT_STAMP).is_file()
 }
 
+/// Whether the game can run kit `id` on the platform it is built for: on Windows every kit;
+/// on Linux (x86-64) DLSS only, whose kit there is DLSS's Linux programs, run by the NVIDIA
+/// driver's NGX (the others are Windows programs); elsewhere none.
+pub fn kit_runs_here(id: &str) -> bool {
+    if cfg!(windows) {
+        true
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        id == "dlss"
+    } else {
+        false
+    }
+}
+
+/// Whether any kit runs on the platform the game is built for ([`kit_runs_here`]).
+pub const KITS_RUN_HERE: bool = cfg!(any(windows, all(target_os = "linux", target_arch = "x86_64")));
+
 /// The program of kit `id`'s frame generation, in the kit's folder: AMD FSR 3's (beside the
-/// FidelityFX loader) and NVIDIA DLSS's (a Streamline plug-in). None for a kit without one.
+/// FidelityFX loader) and NVIDIA DLSS's (a Streamline plug-in). None for a kit without one, and
+/// none for DLSS on Linux, whose kit has no frame generation.
 pub fn frame_generation_program(id: &str) -> Option<&'static str> {
     match id {
         "fsr" => Some("amd_fidelityfx_framegeneration_vk.dll"),
-        "dlss" => Some("sl.dlss_g.dll"),
+        "dlss" if cfg!(windows) => Some("sl.dlss_g.dll"),
         _ => None,
     }
 }

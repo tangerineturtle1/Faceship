@@ -21,8 +21,9 @@ PC with a GPU or on a Mac.
   uncapped or up to a cap, so the picture moves at your screen's rate.
 - **Graphics.** Vulkan, MSAA, an internal resolution from 480p to 4320p, native HDR (HDR10 and
   scRGB) with a calibration screen, and on Windows the upscalers NVIDIA DLSS (with Ray
-  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS. NVIDIA
-  Reflex on Windows, and on Linux where NVIDIA's driver offers it. On macOS, HDR through EDR and a
+  Reconstruction and frame generation), AMD FSR 3 (with frame generation) and Intel XeSS; on Linux
+  NVIDIA DLSS (with Ray Reconstruction, through the NVIDIA driver's NGX). NVIDIA Reflex on Windows,
+  and on Linux where NVIDIA's driver offers it. On macOS, HDR through EDR and a
   Low latency mode (experimental).
 - **Path tracing.** The whole game can be path traced: light, shadows, light from around and
   reflections, on any GPU with Vulkan ray tracing. NVIDIA cards can use DLSS Ray Reconstruction
@@ -49,8 +50,8 @@ has no use for.
 |---|---|---|---|
 | Where it stands | played through | builds and passes its tests; the game runs headless; not yet run with a window and a GPU | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
-| Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
-| DLSS, FSR 3, XeSS, frame generation | yes | no | no |
+| Path tracing | yes | yes, with the port's own denoiser or DLSS Ray Reconstruction (run on an RTX 4080 SUPER) | no (MoltenVK has no ray tracing) |
+| DLSS, FSR 3, XeSS, frame generation | yes | DLSS upscaling and Ray Reconstruction, through the NVIDIA driver's NGX; not FSR 3, XeSS or frame generation | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
 | HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | through Metal; not yet tried |
@@ -187,6 +188,15 @@ and NVIDIA DLSS (276 MB; the Streamline kit with Ray Reconstruction, frame gener
 GeForce RTX cards only). NVIDIA's programs come under NVIDIA's own licences, which are kept with
 them in `hd/kits/dlss`, and while DLSS is on in the game, NVIDIA's driver updater runs at each
 start and contacts NVIDIA. `sb4 kits --list` lists the kits; `sb4 kits <kit>` fetches one alone.
+
+On Linux (x86-64) the DLSS kit is instead DLSS's own Linux programs from NVIDIA's DLSS SDK
+310.9.16 (108 MB; super resolution and Ray Reconstruction, no frame generation), fetched from
+`github.com/NVIDIA/DLSS` and pinned the same way. Streamline has no Linux release, so the game runs
+them through NGX, which comes with NVIDIA's Linux driver (`libnvidia-ngx.so.1`;
+`crates/render/src/kits/dlss_ngx.rs`). NGX starts the driver's updater (`nvidia-ngx-updater`) too,
+which downloads newer DLSS from NVIDIA only where the system's NGX configuration allows it
+(`allow_ngx_updater` in `nvidia-ngx-conf.json`, off unless set; see the driver's README, "NGX").
+FSR 3 and XeSS are Windows programs: on Linux they are neither offered nor fetched.
 
 If the checkout is deep, the Windows linker can fail with `LNK1104` (paths over 260 characters):
 `sb4 build` then points cargo's intermediate files at a short folder itself, and says when the
@@ -340,8 +350,8 @@ sh sb4.sh build                                   # builds the tools, then every
 ```
 
 `sb4.sh` builds `sb4` and runs it; `cargo build --release -p sb4` and `target/release/sb4 build` do
-the same. On Linux, `sb4 build` leaves out the upscaler kits (DLSS, FSR 3, XeSS and their
-frame generation are Windows programs) and SDL3.dll. Each program's icon is a PNG file beside it:
+the same. On Linux, `sb4 build` fetches only the DLSS kit (FSR 3, XeSS and frame generation are
+Windows programs) and leaves out SDL3.dll. Each program's icon is a PNG file beside it:
 `target/release/sb4-launcher.png` and `game/target/release/sb4-game.png`. Last, the build puts
 `sb4-launcher.desktop` and `sb4-game.desktop` in `~/.local/share/applications`, so the launcher
 is in the desktop's app menu as Starship Launcher, and the game's window has its name and icon.

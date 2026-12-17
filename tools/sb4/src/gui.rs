@@ -262,11 +262,7 @@ impl Setup {
     fn defaults(&self) -> Wanted {
         let Ok((root, _)) = &self.root else { return Wanted::default() };
         let choices = Choices::read(root);
-        let mut wanted = choices.wanted(root, choices.dlss.is_none() && self.nvidia);
-        if !build::KITS {
-            (wanted.fsr, wanted.xess, wanted.dlss) = (false, false, false);
-        }
-        wanted
+        build::only_here(choices.wanted(root, choices.dlss.is_none() && self.nvidia))
     }
 
     fn set_folder(&mut self, folder: PathBuf) {
@@ -351,7 +347,7 @@ impl Setup {
         let mut command = Command::new(exe);
         command.args(["setup", "--yes", "--no-start", "--out"]).arg(&root);
         for part in Part::ALL {
-            if build::KITS || !part.is_kit() {
+            if build::here(part) {
                 command.arg(format!("--{}{}", if self.wanted.get(part) { "" } else { "no-" }, part.id()));
             }
         }
@@ -628,8 +624,13 @@ impl Setup {
             if build::KITS {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut wanted.dlss, "NVIDIA DLSS").on_hover_text(sb4_hd::choices::DLSS_NOTICE);
-                    ui.checkbox(&mut wanted.fsr, "AMD FSR");
-                    ui.checkbox(&mut wanted.xess, "Intel XeSS");
+                    // (FSR's and XeSS's kits are Windows programs.)
+                    if build::here(Part::Fsr) {
+                        ui.checkbox(&mut wanted.fsr, "AMD FSR");
+                    }
+                    if build::here(Part::Xess) {
+                        ui.checkbox(&mut wanted.xess, "Intel XeSS");
+                    }
                 });
             }
             if wanted != self.wanted {

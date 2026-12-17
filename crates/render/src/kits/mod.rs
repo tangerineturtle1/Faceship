@@ -3,7 +3,15 @@
 //! there; see `tools/hd-pack/src/kits.rs`). Nothing of them is in the repository: their
 //! functions and structures are declared here as their headers lay them out, and a kit that is
 //! not there is simply not offered.
+//!
+//! The kits are Windows programs, but for DLSS on Linux (x86-64), whose kit there is DLSS's
+//! Linux programs: they are run by the NVIDIA driver's NGX (`dlss_ngx.rs`), in place of
+//! Streamline (`dlss.rs`), with the same API.
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod dlss;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "dlss_ngx.rs"]
 pub(crate) mod dlss;
 pub(crate) mod ffx;
 pub(crate) mod xess;
@@ -13,14 +21,13 @@ use std::path::{Path, PathBuf};
 
 use sb4_settings::Upscaler;
 
-/// A kit's program under `kits`, if the kit was fetched whole and has it. The kits are Windows
-/// programs: on Linux none is offered (`sb4 build` fetches none there).
+/// A kit's program under `kits`, if the kit was fetched whole and has it, and runs here: the
+/// kits are Windows programs, but for DLSS's on Linux ([`sb4_hd::kit_runs_here`]).
 fn kit_program(kits: &Path, upscaler: Upscaler, program: &str) -> Option<PathBuf> {
-    // The kits are Windows programs: none is offered, or loaded, anywhere else.
-    if !cfg!(windows) {
+    let id = upscaler.kit()?;
+    if !sb4_hd::kit_runs_here(id) {
         return None;
     }
-    let id = upscaler.kit()?;
     let path = kits.join(id).join(program);
     (sb4_hd::kit_fetched(kits, id) && path.is_file()).then_some(path)
 }
@@ -35,7 +42,7 @@ pub(crate) fn xess_program(kits: &Path) -> Option<PathBuf> {
     kit_program(kits, Upscaler::Xess, xess::PROGRAM)
 }
 
-/// Streamline's program (DLSS's way in), where it was fetched.
+/// Streamline's program (DLSS's way in), or on Linux DLSS's own, where it was fetched.
 pub(crate) fn dlss_program(kits: &Path) -> Option<PathBuf> {
     kit_program(kits, Upscaler::Dlss, dlss::PROGRAM)
 }
@@ -81,7 +88,7 @@ pub fn offered(kits: Option<&Path>) -> Vec<Upscaler> {
 pub(crate) struct Library {
     /// The module's handle (an `HMODULE`), as a number so that the renderer can move between
     /// threads.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     handle: usize,
     pub path: PathBuf,
 }
@@ -100,7 +107,21 @@ impl Library {
         Ok(Library { handle: handle as usize, path: path.to_path_buf() })
     }
 
-    #[cfg(not(windows))]
+    /// (On Linux: a bare name is looked for as the system's loader looks for libraries.)
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open(path: &Path) -> Result<Library, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("{}: a zero in its name", path.display()))?;
+        let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            let error = unsafe { libc::dlerror() };
+            let why = if error.is_null() { "no reason given".into() } else { unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned() };
+            return Err(format!("{} could not be loaded ({why})", path.display()));
+        }
+        Ok(Library { handle: handle as usize, path: path.to_path_buf() })
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(crate) fn open(path: &Path) -> Result<Library, String> {
         Err(format!("{}: the kits are loaded on Windows only", path.display()))
     }
@@ -120,7 +141,17 @@ impl Library {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    pub(crate) unsafe fn function<F: Copy>(&self, name: &CStr) -> Result<F, String> {
+        assert_eq!(size_of::<F>(), size_of::<usize>(), "a function pointer");
+        let found = unsafe { libc::dlsym(self.handle as *mut libc::c_void, name.as_ptr()) };
+        if found.is_null() {
+            return Err(format!("{} has no function {}", self.path.display(), name.to_string_lossy()));
+        }
+        Ok(unsafe { std::mem::transmute_copy::<*mut libc::c_void, F>(&found) })
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(crate) unsafe fn function<F: Copy>(&self, name: &CStr) -> Result<F, String> {
         Err(format!("{} has no function {}", self.path.display(), name.to_string_lossy()))
     }
@@ -131,6 +162,10 @@ impl Drop for Library {
         #[cfg(windows)]
         unsafe {
             windows_sys::Win32::Foundation::FreeLibrary(self.handle as _);
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::dlclose(self.handle as *mut libc::c_void);
         }
     }
 }
@@ -153,10 +188,10 @@ mod tests {
     use super::*;
 
     /// (macOS and Linux: the kits are Windows programs, so none is offered there, even one that
-    /// is there whole; see `kit_program`.)
+    /// is there whole; see `kit_program`. DLSS's is offered on Linux, without frame generation.)
     #[test]
     #[cfg(not(windows))]
-    fn no_kit_is_offered_off_windows() {
+    fn no_kit_but_dlss_is_offered_off_windows() {
         let kits = std::env::temp_dir().join(format!("sb4-render-kits-elsewhere-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&kits);
         std::fs::create_dir_all(kits.join("fsr")).unwrap();
@@ -164,6 +199,12 @@ mod tests {
         std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
         std::fs::write(kits.join("fsr").join(sb4_hd::frame_generation_program("fsr").unwrap()), b"").unwrap();
         assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off]);
+        assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
+        std::fs::create_dir_all(kits.join("dlss")).unwrap();
+        std::fs::write(kits.join("dlss").join(sb4_hd::KIT_STAMP), b"").unwrap();
+        std::fs::write(kits.join("dlss").join(dlss::PROGRAM), b"").unwrap();
+        let dlss_here = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        assert_eq!(offered(Some(&kits)).contains(&sb4_settings::Upscaler::Dlss), dlss_here);
         assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
         let _ = std::fs::remove_dir_all(&kits);
     }
