@@ -37,7 +37,7 @@ mod watch;
 pub use watch::drawing_now;
 mod window;
 
-pub use renderer::{Dump, PathTracing, Settings};
+pub use renderer::{Dump, PathTracing, Settings, shoot};
 use sb4_gx::FrameSink;
 
 /// The renderer's settings as the game starts with them when nothing else is said, for the
