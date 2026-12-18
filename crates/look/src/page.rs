@@ -9,7 +9,7 @@ use crate::ui::widgets::{self, Kind, ROW, Rows, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{self, Align2, Color32, Id, Order, Rect, Sense, Ui, pos2, vec2};
-use sb4_settings::{EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VrSettings, VrTheme};
+use sb4_settings::{BEND_SAME, EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_CURVE_BEND, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VrSettings, VrTheme};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// How long a short message stays up, in seconds.
@@ -655,11 +655,36 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| format!("{v:.2} m away"),
         true,
     );
+    let mut bend = vr.bend();
+    let shape = vr.clone();
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "Curve",
+        "vr_curve_bend",
+        &mut bend,
+        (VR_CURVE_BEND.0, VR_CURVE_BEND.1, 0.01, 0.05),
+        |v| {
+            let mut curved = shape.clone();
+            curved.set_bend(v);
+            let fills = curved.degrees_wide();
+            match ScreenCurve::of_bend(v) {
+                Some(preset) => format!("{:.0}%  {}, {fills:.0}°", v * 100.0, preset.label()),
+                None => format!("{:.0}%  {fills:.0}°", v * 100.0),
+            }
+        },
+        true,
+    );
+    if (bend - vr.bend()).abs() >= BEND_SAME / 2.0 {
+        vr.set_bend(bend);
+    }
     let curves = ScreenCurve::ALL;
     let labels: Vec<&str> = curves.iter().map(|c| c.label()).collect();
-    let current = curves.iter().position(|c| *c == vr.curve);
-    if let Some(i) = choice_row(ui, cx, rows, "Curve", "vr_curve", &labels, current, true) {
-        vr.curve = curves[i];
+    // (lit only while the slider is exactly on it)
+    let current = ScreenCurve::of_bend(vr.bend()).and_then(|on| curves.iter().position(|c| *c == on));
+    if let Some(i) = choice_row(ui, cx, rows, "Curve (Presets)", "vr_curve", &labels, current, true) {
+        vr.set_curve(curves[i]);
     }
     let control = rows.labeled(ui, cx, "Position", true);
     let button = Rect::from_min_size(control.min, vec2((200.0 * s).min(control.width()), control.height()));

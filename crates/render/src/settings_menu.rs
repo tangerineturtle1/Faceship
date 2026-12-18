@@ -2006,8 +2006,8 @@ mod tests {
         let current = Settings { vr: vr.clone(), ..Default::default() };
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
-        // Position (row 5): A recenters.
-        for _ in 0..4 {
+        // Position (row 6, under the Curve slider and its presets): A recenters.
+        for _ in 0..5 {
             press(&mut menu, DOWN, &mut at, &current);
         }
         let update = press(&mut menu, ACCEPT, &mut at, &current);
@@ -2381,7 +2381,7 @@ mod tests {
                 reset(&mut menu);
                 menu.settings.vr.screen_width = VR_SCREEN_WIDTH.1;
                 menu.settings.vr.screen_distance = VR_SCREEN_DISTANCE.0;
-                menu.settings.vr.curve = ScreenCurve::AroundYou;
+                menu.settings.vr.set_curve(ScreenCurve::AroundYou);
                 menu.start_on(Tab::Vr);
                 for aspect in ASPECTS {
                     found.extend(watched(&mut menu, aspect, &format!("{name}, widest screen"), &mut seen));

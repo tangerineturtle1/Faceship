@@ -4769,7 +4769,10 @@ usual.
   the manifest in `XR_RUNTIME_JSON`, is loaded by `crates/xr/src/loader.rs` itself, without the
   Khronos loader. The runtime makes the Vulkan device and paces the frames.
 - **The screen**: the game in its own 16:9 (native ultrawide is off in VR), 1 to 8 m wide, 0.6 to
-  6 m away, flat or curved (Slight, Curved, Strong, Around you), recentred in front of where the
+  6 m away, flat or curved by any amount on the Curve slider (0% flat to 100% round you: the
+  screen's distance over its circle's radius, `[vr] curve_bend`), whose presets (Curve (Presets):
+  Flat, Slight, Curved, Strong, Around you) put it at their exact points; the preset nearest the
+  slider is kept in `curve` for a build without it. Recentred in front of where the
   player looks (both grips held a second, or the launcher's Recenter). Each eye's resolution is the
   runtime's recommendation (`auto`) or a fixed size from the common per-eye sizes.
 - **The room** (`crates/render/src/room.rs`): one of the seven world maps or Starship Mario, read
@@ -4862,7 +4865,7 @@ usual.
   second late, so that two pressed together are neither plus for the game nor back),
   opens the menu on the headset's screen and in the window, on the VR page at the place: VR
   mode (from the next start), place, screen width (with the degrees of view it fills),
-  distance, curve, position (recenter), resolution per eye and Reset This Page (the defaults,
+  distance, curve (the slider and its presets), position (recenter), resolution per eye and Reset This Page (the defaults,
   VR mode kept). The headset's controllers work it as the keys do (A or X selects, B, Y or a
   menu button goes back: from the page to the menu of pages, where the other pages are, then
   out; the menu button is what a Vive wand or a simple controller goes back with).
