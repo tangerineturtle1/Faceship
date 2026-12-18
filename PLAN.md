@@ -4764,10 +4764,17 @@ present, the game is played on a big screen in a room made of the game's own mod
 headset, or where the runtime's GPU cannot drive the window, it is played on the monitor as
 usual.
 
-- **Runtime** (`crates/xr`): the runtime the system names as active (SteamVR, Meta's, Windows
-  Mixed Reality's; on Linux Monado or SteamVR, from the XDG `openxr/1` folders, see *Linux*), or
-  the manifest in `XR_RUNTIME_JSON`, is loaded by `crates/xr/src/loader.rs` itself, without the
-  Khronos loader. The runtime makes the Vulkan device and paces the frames.
+- **Runtime** (`crates/xr`): loaded by `crates/xr/src/loader.rs` itself, without the Khronos
+  loader. The manifest in `XR_RUNTIME_JSON` alone when it is set; otherwise a list, tried in turn
+  until a runtime draws with Vulkan and sees a headset: the server chosen on the VR page (`[vr]
+  server`), when it runs; on Windows the runtime the system names as active, unless it is a known
+  server's that is not running (trying it would start that server), then those of Virtual
+  Desktop, Meta Link and SteamVR, whichever run (from the system's available runtimes), the active
+  one last when it was passed over; on Linux the running WiVRn, Monado or SteamVR (ALVR through
+  it), each runtime read through its own process (a Flatpak's server registers none outside its
+  sandbox: its manifest is found through `/proc/<pid>/exe` and the Flatpak's `app-path`), then the
+  one the XDG `openxr/1` folders name as active (see *Linux*). What was tried and what was used is
+  logged. The runtime makes the Vulkan device and paces the frames.
 - **The screen**: the game in its own 16:9 (native ultrawide is off in VR), 1 to 8 m wide, 0.6 to
   6 m away, flat or curved (Slight, Curved, Strong, Around you), recentred in front of where the
   player looks (both grips held a second, or the launcher's Recenter). Each eye's resolution is the

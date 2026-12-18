@@ -9,7 +9,7 @@ use crate::ui::widgets::{self, Kind, ROW, Rows, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{self, Align2, Color32, Id, Order, Rect, Sense, Ui, pos2, vec2};
-use sb4_settings::{EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VrSettings, VrTheme};
+use sb4_settings::{EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VrServer, VrSettings, VrTheme};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// How long a short message stays up, in seconds.
@@ -610,12 +610,31 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     rows.note(
         ui,
         cx,
-        "Plays in your headset (SteamVR or Meta Link) on a big screen, in the game's own 16:9.",
+        "Plays in your headset on a big screen, in the game's own 16:9.",
         color::FAINT,
     );
     if let Some(note) = mode_note {
         rows.note(ui, cx, note, color::WARN);
     }
+
+    let servers = VrServer::offered();
+    let control = rows.labeled(ui, cx, "VR server", true);
+    let keys = rows.keys();
+    let items: Vec<String> = servers.iter().map(|v| v.label().to_string()).collect();
+    let current = servers.iter().position(|v| *v == vr.server);
+    if let Some(i) = dropdown(popup, picked, ui, cx, control, Id::new("vr_server"), vr.server.label(), items, current, keys) {
+        vr.server = servers[i];
+    }
+    rows.note(
+        ui,
+        cx,
+        if cfg!(windows) {
+            "Auto: the system's active VR runtime, then Virtual Desktop, Meta Link and SteamVR, whichever runs. One chosen here goes first. From the next start."
+        } else {
+            "Auto: WiVRn, Monado and SteamVR (ALVR too), whichever runs, then the system's active VR runtime. One chosen here goes first. From the next start."
+        },
+        color::FAINT,
+    );
 
     let themes = VrTheme::ALL;
     let control = rows.labeled(ui, cx, "Place", true);

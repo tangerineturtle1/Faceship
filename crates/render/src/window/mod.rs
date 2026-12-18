@@ -2236,7 +2236,7 @@ fn finish_create(
     // GPU cannot drive the window, the game is played on the monitor as the settings say.
     let mut xr = match &options.vr {
         #[cfg(not(target_os = "macos"))]
-        Some(_) => sb4_xr::Xr::new().map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
+        Some(vr) => sb4_xr::Xr::new(vr.server).map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
         #[cfg(target_os = "macos")]
         Some(_) => {
             eprintln!("VR: there is no headset runtime on this system; playing on the monitor");

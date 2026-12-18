@@ -1847,6 +1847,68 @@ impl From<VrTheme> for String {
     }
 }
 
+/// Which VR server's runtime is tried first. Auto tries the system's active runtime first, then
+/// the runtimes of the servers that are running; a server chosen here is tried before both. One
+/// that is not running, or whose runtime finds no headset, gives way to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum VrServer {
+    #[default]
+    Auto,
+    WiVRn,
+    Monado,
+    SteamVr,
+    VirtualDesktop,
+    MetaLink,
+}
+
+impl VrServer {
+    pub const ALL: [Self; 6] = [Self::Auto, Self::WiVRn, Self::Monado, Self::SteamVr, Self::VirtualDesktop, Self::MetaLink];
+
+    /// The choices on this system: the servers that run on it.
+    pub fn offered() -> &'static [Self] {
+        if cfg!(windows) {
+            &[Self::Auto, Self::VirtualDesktop, Self::MetaLink, Self::SteamVr]
+        } else {
+            &[Self::Auto, Self::WiVRn, Self::Monado, Self::SteamVr]
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::WiVRn => "WiVRn",
+            Self::Monado => "Monado",
+            Self::SteamVr => "SteamVR / ALVR",
+            Self::VirtualDesktop => "Virtual Desktop",
+            Self::MetaLink => "Meta Link",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::WiVRn => "wivrn",
+            Self::Monado => "monado",
+            Self::SteamVr => "steamvr",
+            Self::VirtualDesktop => "virtual_desktop",
+            Self::MetaLink => "meta_link",
+        }
+    }
+}
+
+impl From<String> for VrServer {
+    fn from(name: String) -> Self {
+        Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(name.trim())).unwrap_or_default()
+    }
+}
+
+impl From<VrServer> for String {
+    fn from(server: VrServer) -> String {
+        server.name().into()
+    }
+}
+
 /// How the screen curves round you, in VR.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
@@ -1999,6 +2061,8 @@ pub struct VrSettings {
     pub screen_distance: f32,
     pub curve: ScreenCurve,
     pub eye_resolution: EyeResolution,
+    /// The VR server whose runtime is tried first.
+    pub server: VrServer,
 }
 
 impl Default for VrSettings {
@@ -2010,14 +2074,15 @@ impl Default for VrSettings {
             screen_distance: 3.0,
             curve: ScreenCurve::Slight,
             eye_resolution: EyeResolution::Auto,
+            server: VrServer::Auto,
         }
     }
 }
 
 impl VrSettings {
-    /// The defaults, keeping whether VR is on: what the VR page's reset gives.
+    /// The defaults, keeping whether VR is on and the server: what the VR page's reset gives.
     pub fn reset(&self) -> Self {
-        Self { enabled: self.enabled, ..Self::default() }
+        Self { enabled: self.enabled, server: self.server, ..Self::default() }
     }
 
     /// The screen's height, in metres.
@@ -2596,6 +2661,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.vr.theme, VrTheme::Starship);
         assert_eq!(s.vr.curve, ScreenCurve::Slight);
+        assert_eq!(s.vr.server, VrServer::Auto, "a settings file from before the row: Auto");
         assert_eq!(s.vr.eye_resolution, EyeResolution::Auto);
         assert_eq!(s.graphics.msaa, 2);
         for theme in VrTheme::ALL {
