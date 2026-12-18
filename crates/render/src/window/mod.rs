@@ -1790,6 +1790,8 @@ impl App {
         match status {
             sb4_xr::Status::Exit => {
                 sb4_input::vr(None);
+                sb4_input::set_vr_view(sb4_input::VR_THEATER);
+                sb4_input::vr_turn(0.0);
                 self.menu.vr_fast_forward = false;
                 return Ok(VrStep::Exit);
             }
@@ -1817,7 +1819,15 @@ impl App {
             vr.session.recenter();
         }
         let views = vr.session.views(&frame)?;
-        let reading = vr.session.controls(&frame, &vr.screen, sb4_input::rumbling());
+        let pointed = vr.pointer_screen();
+        let mut reading = vr.session.controls(&frame, &pointed, sb4_input::rumbling());
+        // Full dive: the right stick turns, and the Nunchuk's stick moves Mario the way the head faces.
+        vr.turn(reading.turn);
+        if vr.dive {
+            if let (Some(remote), Some(views)) = (reading.remote.as_mut(), views.as_ref()) {
+                remote.stick = crate::vr::turned_stick(remote.stick, crate::vr::head_turn(views));
+            }
+        }
         sb4_input::vr(reading.remote.map(|remote| (remote, reading.kind)));
         self.menu.vr_fast_forward = reading.fast_forward;
         if reading.recenter {
@@ -1835,6 +1845,9 @@ impl App {
             self.renderer.wait_idle()?;
         }
         let mut drawn = None;
+        // All round, the screen's layer is shown only while the settings menu is open, on the
+        // panel: the menu in front of the game.
+        let menu_open = self.menu.menu.is_open();
         if let Some(views) = &views {
             let screen_image = match screen {
                 Some(size) => Some(vr.session.screen_image(size)?),
@@ -1844,6 +1857,15 @@ impl App {
             let mut both = true;
             for (eye, view) in views.iter().enumerate() {
                 let image = vr.session.eye_image(eye, vr.eye_size)?;
+                // The immersive view: the game's own frame, seen from this eye.
+                if vr.immersive {
+                    let screen_image = if eye == 0 && menu_open { screen_image } else { None };
+                    match self.pace.current.as_ref() {
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &pointed), screen_image)?,
+                        None => both = false,
+                    }
+                    continue;
+                }
                 let building = sb4_perf::timing();
                 let room = vr.room.frame(view, units, frame.shown_at);
                 sb4_perf::slow_over("room frame built", building, Duration::ZERO);
@@ -1856,7 +1878,8 @@ impl App {
                 drawn = Some(*views);
             }
         }
-        vr.session.end(&frame, drawn.as_ref(), screen.map(|_| &vr.screen))?;
+        let shown = vr.pointer_screen();
+        vr.session.end(&frame, drawn.as_ref(), screen.filter(|_| !vr.immersive || menu_open).map(|_| &shown))?;
         Ok(VrStep::Drew)
     }
 
@@ -2236,7 +2259,7 @@ fn finish_create(
     // GPU cannot drive the window, the game is played on the monitor as the settings say.
     let mut xr = match &options.vr {
         #[cfg(not(target_os = "macos"))]
-        Some(_) => sb4_xr::Xr::new().map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
+        Some(vr) => sb4_xr::Xr::new(vr.server).map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
         #[cfg(target_os = "macos")]
         Some(_) => {
             eprintln!("VR: there is no headset runtime on this system; playing on the monitor");

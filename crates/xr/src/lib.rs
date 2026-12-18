@@ -55,9 +55,29 @@ pub struct Vulkan {
 }
 
 impl Xr {
-    /// Finds the runtime and the headset, or says why there is none.
-    pub fn new() -> Result<Xr> {
-        let runtime = loader::load()?;
+    /// Finds the runtime and the headset, or says why there is none: each runtime of
+    /// [`loader::candidates`] in turn, the server chosen in the settings first, until one has a
+    /// headset. A runtime that cannot draw with Vulkan or sees no headset gives way to the next.
+    pub fn new(server: sb4_settings::VrServer) -> Result<Xr> {
+        let mut first_error = None;
+        for candidate in loader::candidates(server)? {
+            let tried = loader::load(&candidate).and_then(Xr::with_runtime);
+            match tried {
+                Ok(xr) => {
+                    eprintln!("VR: {} ({}), runtime {}", xr.runtime_name, candidate.who, candidate.manifest.display());
+                    return Ok(xr);
+                }
+                Err(e) => {
+                    eprintln!("VR: {} ({}): {e}", candidate.who, candidate.manifest.display());
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| "no VR runtime could be used".into()))
+    }
+
+    /// The headset, through a runtime loaded.
+    fn with_runtime(runtime: loader::Runtime) -> Result<Xr> {
         let entry = unsafe { xr::Entry::from_get_instance_proc_addr(runtime.get_instance_proc_addr, &()) }
             .map_err(|e| format!("the VR runtime {} would not start: {e}", runtime.name))?;
         let available = entry.enumerate_extensions().map_err(fail("list the runtime's extensions"))?;
@@ -398,6 +418,12 @@ impl Session {
 
     /// Reads the controllers for `frame`, pointing at `screen`, and rumbles the right one if
     /// `rumble`.
+    /// VR's full dive: the right stick across turns the player instead of pressing the D-pad's
+    /// left and right ([`Reading::turn`]).
+    pub fn set_turning(&mut self, on: bool) {
+        self.controls.turning = on;
+    }
+
     pub fn controls(&mut self, frame: &Frame, screen: &Screen, rumble: bool) -> Reading {
         if !self.focused {
             self.controls.rumble(&self.session, false);

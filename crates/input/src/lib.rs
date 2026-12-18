@@ -1318,6 +1318,48 @@ pub fn vr(hands: Option<(Remote, VrPad)>) {
     with_host(|h| h.hands(hands));
 }
 
+/// VR's full dive: how fast the player turns, -1 (left) to 1 (right), from the headset's
+/// controllers; read by the game's camera (an `f32`'s bits).
+static VR_TURN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static VR_SNAPS: std::sync::Mutex<f32> = std::sync::Mutex::new(0.0);
+static VR_VIEW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(VR_THEATER);
+
+/// The VR view in effect (see [`vr_view`]): none or the theater, immersive, full dive.
+pub const VR_THEATER: u8 = 0;
+pub const VR_IMMERSIVE: u8 = 1;
+pub const VR_FULL_DIVE: u8 = 2;
+
+/// VR's full dive: the smooth turn the controllers ask for now, in radians a second, right
+/// positive (see [`vr_turning`]).
+pub fn vr_turn(rate: f32) {
+    VR_TURN.store(if rate.is_finite() { rate } else { 0.0 }.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// VR's full dive: how fast the player turns now, in radians a second, right positive.
+pub fn vr_turning() -> f32 {
+    f32::from_bits(VR_TURN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// VR's full dive: a snap turn by `angle` radians, right positive (see [`vr_snapped`]).
+pub fn vr_snap(angle: f32) {
+    *VR_SNAPS.lock().unwrap() += angle;
+}
+
+/// VR's full dive: the snap turns asked for since last asked, in radians, right positive.
+pub fn vr_snapped() -> f32 {
+    std::mem::take(&mut *VR_SNAPS.lock().unwrap())
+}
+
+/// The VR view now in effect, as the game is shown in the headset ([`VR_THEATER`] without one).
+pub fn set_vr_view(view: u8) {
+    VR_VIEW.store(view, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The VR view now in effect (see [`set_vr_view`]).
+pub fn vr_view() -> u8 {
+    VR_VIEW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// True when the mouse can drive the pointer, so the window should hide its own cursor over
 /// the picture (the game draws one). Not while another window is in front: then the game draws
 /// none, and the player would not see where the mouse is.
