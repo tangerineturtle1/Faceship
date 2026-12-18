@@ -557,6 +557,11 @@ Known gaps:
 
 [PLAN.md](PLAN.md) has the design, the measurements and what is open.
 
+## Contributing
+
+Pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says what one needs and how to
+try the game without playing it.
+
 ## License
 
 FaceShip's own code is free software under the GNU General Public License, version 3 or (at your
