@@ -17,6 +17,8 @@ mod irq;
 mod nand;
 pub mod report;
 pub mod saves;
+pub mod mods;
+mod riivolution;
 pub mod sched;
 mod timers;
 

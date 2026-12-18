@@ -49,7 +49,8 @@ pub fn read_boot_files(disc_dir: &Path) -> std::io::Result<(Vec<u8>, Vec<u8>, Ve
     let sys = disc_dir.join("sys");
     let boot = read_file(&sys.join("boot.bin"), 0x20)?;
     let bi2 = read_file(&sys.join("bi2.bin"), 0)?;
-    let fst = read_file(&sys.join("fst.bin"), 0)?;
+    // The disc's file table, with the places of the files the mods turned on replace.
+    let fst = crate::mods::layout(disc_dir).map_err(std::io::Error::other)?.fst.to_vec();
     let ios = std::fs::read(disc_dir.join("tmd.bin")).ok().and_then(|tmd| ios_version_from_tmd(&tmd));
     Ok((boot, bi2, fst, ios))
 }

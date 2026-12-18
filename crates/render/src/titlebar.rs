@@ -365,7 +365,7 @@ pub struct Art {
 
 /// The textures of the first model in an archive under the game's `files` folder.
 fn model_textures(files: &Path, rel: &str) -> Vec<Image> {
-    let Some(archive) = std::fs::read(files.join(rel)).ok().and_then(Archive::open) else { return Vec::new() };
+    let Some(archive) = std::fs::read(sb4_look::gamefiles::replaced_in(files, rel)).ok().and_then(Archive::open) else { return Vec::new() };
     let Some(model) = archive.with_extension("bdl").next().or_else(|| archive.with_extension("bmd").next()) else { return Vec::new() };
     bti::decode_model_textures(archive.bytes(model), model.name())
 }

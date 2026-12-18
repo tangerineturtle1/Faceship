@@ -842,7 +842,7 @@ struct Reader {
 
 impl Reader {
     fn archive(&self, name: &str) -> Result<Archive, String> {
-        let path = self.objects.join(format!("{name}.arc"));
+        let path = sb4_look::gamefiles::replaced(self.objects.join(format!("{name}.arc")));
         let bytes = std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         Archive::open(bytes).ok_or_else(|| format!("{name}.arc is not an archive"))
     }
@@ -1001,7 +1001,7 @@ fn number(table: &Table, row: usize, column: &str) -> Option<f32> {
 
 /// A stage's light sets: the light data's row for the area light the stage names.
 fn read_lights(files: &Path, stage: &str) -> Lights {
-    let open = |path: PathBuf| std::fs::read(path).ok().and_then(Archive::open);
+    let open = |path: PathBuf| std::fs::read(sb4_look::gamefiles::replaced(path)).ok().and_then(Archive::open);
     let Some(name) = open(files.join(format!("StageData/{stage}/{stage}Light.arc"))).and_then(|arc| {
         let table = Table::decode(arc.bytes(arc.find_suffix("light.bcsv")?))?;
         Some(table.text_bytes(0, "AreaLightName")?.to_vec())

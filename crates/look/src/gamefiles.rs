@@ -6,6 +6,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+/// The disc's files the mods turned on replace, for every reader of the game's files.
+pub use sb4_disc::{replaced, replaced_in};
+
 /// The result of checking one path, with the sentence shown next to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
@@ -191,12 +194,9 @@ impl GameDir {
             .is_some_and(|s| s.join("main.dol").is_file())
     }
 
+    /// Where `rel` is read from: under `files`, or the file of a mod turned on that replaces it.
     pub fn path(&self, rel: &str) -> PathBuf {
-        let mut p = self.files.clone();
-        for part in rel.split('/').filter(|s| !s.is_empty()) {
-            p.push(part);
-        }
-        p
+        replaced_in(&self.files, rel)
     }
 
     pub fn read(&self, rel: &str) -> Option<Vec<u8>> {

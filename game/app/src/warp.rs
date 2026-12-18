@@ -106,7 +106,7 @@ pub fn request(stage: &str, scenario: u32, not_before: u64) {
 /// Whether the galaxy exists on the disc and has that scenario: its `StageData` folder holds a scenario archive (Yaz0
 /// compressed RARC) whose `ScenarioData.bcsv` has one row for each scenario. Asking the game for anything else crashes it.
 pub fn check_stage(disc: &std::path::Path, stage: &str, scenario: u32) -> Result<(), String> {
-    let path = disc.join("files").join("StageData").join(stage).join(format!("{stage}Scenario.arc"));
+    let path = sb4_look::gamefiles::replaced(disc.join("files").join("StageData").join(stage).join(format!("{stage}Scenario.arc")));
     let bytes = std::fs::read(&path).map_err(|_| format!("--stage: {stage} is not a galaxy of this game ({} not found)", path.display()))?;
     let count = scenario_count(bytes).ok_or_else(|| format!("--stage: cannot read the scenarios of {stage} from {}", path.display()))?;
     if scenario > count {

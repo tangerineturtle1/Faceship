@@ -168,6 +168,11 @@ impl Settings {
         Self::default_dir().join(SETTINGS_FILE_NAME)
     }
 
+    /// The folder of the mods, beside the settings file `settings_file`.
+    pub fn mods_dir(settings_file: &Path) -> PathBuf {
+        settings_file.with_file_name("mods")
+    }
+
     /// The console's storage (the game's saves) of a program that runs from an app bundle:
     /// `nand` in [`Settings::default_dir`], since the bundle is signed and may be read-only.
     pub fn bundle_nand_dir() -> PathBuf {
@@ -383,6 +388,11 @@ pub struct GameSettings {
     /// Folder holding an already extracted disc (`sys/main.dol` and `files/`).
     #[serde(skip_serializing_if = "is_none")]
     pub extracted_dir: Option<PathBuf>,
+    /// The mods turned on: folders in [`Settings::mods_dir`], each laid out as an SD card for
+    /// Riivolution (`riivolution/*.xml` and its files), the first winning where two replace
+    /// the same file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<String>,
 }
 
 /// Which of the [`GameSettings`] paths the runtime should use.
