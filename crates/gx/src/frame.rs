@@ -79,6 +79,14 @@ pub struct Blocks {
     pub jitter: u32,
     pub view_x: u32,
     pub view_y: u32,
+    /// VR's immersive view: where this eye's words start in [`Frame::consts`] (the low 31 bits;
+    /// 0: none). Twelve words of a 3×4 matrix by rows, from the game's view to the eye's (in the
+    /// game's units), the first four projection parameters of the eye's own lens, then the
+    /// interface's panel: half its width and height and how far in front it is; then the eye's
+    /// near plane, in the game's units (0: the game's own). A draw with a
+    /// perspective projection is seen through them; with bit 31, a draw of the game's interface
+    /// is put on the panel; any other flat draw is left as it is.
+    pub eye: u32,
 }
 
 /// Layout of the "extra" block.
@@ -414,6 +422,18 @@ pub struct GeometryUpload {
     pub indices: Vec<u32>,
 }
 
+static VR_HEAD: std::sync::Mutex<Option<[f32; 4]>> = std::sync::Mutex::new(None);
+
+/// VR's full dive: the head's turn the game's camera is turned by now, kept with each frame the
+/// game finishes from now on, so the headset turns its pictures only by the head's turn since.
+pub fn set_vr_head(head: Option<[f32; 4]>) {
+    *VR_HEAD.lock().unwrap() = head;
+}
+
+pub(crate) fn vr_head() -> Option<[f32; 4]> {
+    *VR_HEAD.lock().unwrap()
+}
+
 /// Everything the renderer needs for one frame, in submission order.
 #[derive(Default)]
 pub struct Frame {
@@ -448,6 +468,9 @@ pub struct Frame {
     /// where the renderer hands them back (see [`crate::peek`]).
     pub peeks: Vec<crate::peek::Peek>,
     pub peek_answers: Option<std::sync::Arc<crate::peek::Answers>>,
+    /// VR's full dive: the head's turn the game's camera was turned by for this frame (see
+    /// [`set_vr_head`]), as a quaternion (x, y, z, w) in the seat's space.
+    pub vr_head: Option<[f32; 4]>,
     /// Where the buffers go when the frame has been drawn, to be used for a later frame.
     pool: Option<std::sync::Arc<FramePool>>,
 }
@@ -476,6 +499,7 @@ impl Drop for Frame {
                 picture: 0,
                 due: None,
                 texture_pack: None,
+                vr_head: None,
                 pool: None,
             });
         }
