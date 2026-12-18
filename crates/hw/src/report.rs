@@ -194,7 +194,7 @@ mod tests {
         cpu.r[4] = (-7i32) as u32;
         cpu.r[5] = 0xBEEF;
         cpu.r[6] = 0x8000_1100;
-        cpu.f[1].0 = 3.14159;
+        cpu.f[1].0 = std::f64::consts::PI;
         cpu.r[7] = b'Z' as u32;
         cpu.r[8] = 42;
         cpu.r[9] = 3;

@@ -1,0 +1,64 @@
+# Builds the tools, the launcher and the shared crates, and runs their tests, on every push to main
+# and every pull request. The game itself is not built: its code is made from a player's own
+# disc (`sb4 recompile`), which is never here.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # dorny/paths-filter reads a pull request's changed files through the API.
+  pull-requests: read
+
+concurrency:
+  # A pull request's runs share a group; each commit on main has its own, as GitHub keeps only
+  # one waiting run per group and drops the one before it.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # Only a pull request's older runs are cancelled: every commit on main keeps its result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          # Everything but the docs: a new folder is built by default.
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libudev-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --workspace --locked
+      # Clippy's errors (its deny-by-default lints) fail the run; its warnings are shown only.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked

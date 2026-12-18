@@ -82,7 +82,9 @@ mod unix {
         text_of(text)
     }
 
-    /// A string SDL hands out (UTF-8), as text; none for null.
+    /// A string SDL hands out (UTF-8), as text; none for null. Only for pointers SDL itself
+    /// returned (a name, an error), which are null or end in a nul.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn text_of(text: *const c_char) -> String {
         if text.is_null() { String::new() } else { unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned() }
     }
