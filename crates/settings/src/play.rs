@@ -44,45 +44,106 @@ impl InBackground {
     }
 }
 
-/// The language the game is in: the ones the USA disc has.
+/// The language the game is in: the ones the USA disc has, or the one of the system it runs on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
+    /// The system's, where the disc has it, else English (see [`Language::system`]).
     #[default]
+    Automatic,
     English,
     French,
     Spanish,
 }
 
 impl Language {
-    pub const ALL: [Self; 3] = [Self::English, Self::French, Self::Spanish];
+    pub const ALL: [Self; 4] = [Self::Automatic, Self::English, Self::French, Self::Spanish];
 
-    /// Its name, in itself.
+    /// Its name, in itself (Automatic's in English, as the look says it in the language shown).
     pub fn label(self) -> &'static str {
         match self {
+            Self::Automatic => "Automatic",
             Self::English => "English",
             Self::French => "Français",
             Self::Spanish => "Español",
         }
     }
 
+    /// The language it stands for: itself, or for Automatic the system's.
+    pub fn resolved(self) -> Self {
+        match self {
+            Self::Automatic => Self::system(),
+            other => other,
+        }
+    }
+
+    /// The system's language where the disc has it: French for French, Spanish for Spanish and
+    /// for the other languages of Spain (Catalan, Galician, Basque), else English. Read once,
+    /// as the program starts using it: every text drawn asks.
+    pub fn system() -> Self {
+        static SYSTEM: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
+        *SYSTEM.get_or_init(|| Self::for_tag(&system_tag()))
+    }
+
+    /// The disc's language for a language tag such as `fr-CA`, `es_ES.UTF-8` or `ca`.
+    pub fn for_tag(tag: &str) -> Self {
+        let lang = tag.split(['-', '_', '.', '@']).next().unwrap_or("").to_ascii_lowercase();
+        match lang.as_str() {
+            "fr" => Self::French,
+            "es" | "ca" | "gl" | "eu" => Self::Spanish,
+            _ => Self::English,
+        }
+    }
+
     /// The console's number for it: what its language setting (`IPL.LNG`) holds.
     pub fn console_code(self) -> u8 {
-        match self {
-            Self::English => 1,
+        match self.resolved() {
             Self::French => 3,
             Self::Spanish => 4,
+            Self::English | Self::Automatic => 1,
         }
     }
 
     /// The folder of the disc's `LocalizeData` the game reads for it.
     pub fn folder(self) -> &'static str {
-        match self {
-            Self::English => "UsEnglish",
+        match self.resolved() {
             Self::French => "UsFrench",
             Self::Spanish => "UsSpanish",
+            Self::English | Self::Automatic => "UsEnglish",
         }
     }
+}
+
+/// The system's language as a tag (`es-ES`), empty where it says none. On Windows the user's
+/// display language; on macOS the first of the user's preferred languages (an app started from
+/// the Finder has no locale variables); elsewhere the locale's variables, as a program started
+/// from the desktop has them (`LANGUAGE`'s first entry, as gettext reads it, then `LC_ALL`,
+/// `LC_MESSAGES` and `LANG`; `C` and `POSIX` say none).
+#[cfg(windows)]
+fn system_tag() -> String {
+    use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+    const LOCALE_NAME_MAX_LENGTH: usize = 85;
+    let mut name = [0u16; LOCALE_NAME_MAX_LENGTH];
+    // SAFETY: the buffer is as long as the length given.
+    let n = unsafe { LCIDToLocaleName(u32::from(GetUserDefaultUILanguage()), name.as_mut_ptr(), name.len() as i32, 0) };
+    if n <= 1 { String::new() } else { String::from_utf16_lossy(&name[..n as usize - 1]) }
+}
+
+#[cfg(target_os = "macos")]
+fn system_tag() -> String {
+    objc2_foundation::NSLocale::preferredLanguages().firstObject().map(|tag| tag.to_string()).unwrap_or_default()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn system_tag() -> String {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|name| std::env::var(name).ok()).find(|v| !v.is_empty());
+    let none = |v: &str| v == "C" || v.starts_with("C.") || v == "POSIX";
+    // gettext reads LANGUAGE first, but not under a C locale, and no locale at all is C.
+    if locale.as_deref().is_none_or(none) {
+        return String::new();
+    }
+    let language = std::env::var("LANGUAGE").ok().and_then(|v| v.split(':').next().filter(|s| !s.is_empty()).map(str::to_owned));
+    language.or(locale).unwrap_or_default()
 }
 
 /// How fast the game's text appears in its talk balloons.
@@ -148,6 +209,15 @@ impl Default for PlaySettings {
 }
 
 impl PlaySettings {
+    /// A file from before the automatic language: it says English because that was the only
+    /// default, chosen or not, so it takes Automatic, which is English where the system's
+    /// language is not on the disc. French and Spanish were chosen, and stay.
+    pub(crate) fn from_version_4(&mut self) {
+        if self.language == Language::English {
+            self.language = Language::Automatic;
+        }
+    }
+
     pub fn sanitize(&mut self) {
         if !FAST_FORWARD_SPEEDS.contains(&self.fast_forward_speed) {
             self.fast_forward_speed = Self::default().fast_forward_speed;
@@ -187,7 +257,7 @@ mod tests {
         let settings = Settings::from_toml("version = 2\n").unwrap();
         assert_eq!(settings.play, PlaySettings::default());
         assert_eq!(settings.play.in_background, InBackground::KeepRunning);
-        assert_eq!(settings.play.language, Language::English);
+        assert_eq!(settings.play.language, Language::Automatic, "the system's, where the disc has it");
     }
 
     #[test]
@@ -248,7 +318,42 @@ mod tests {
 
     #[test]
     fn languages_have_the_consoles_numbers_and_the_discs_folders() {
-        assert_eq!(Language::ALL.map(Language::console_code), [1, 3, 4]);
-        assert_eq!(Language::ALL.map(Language::folder), ["UsEnglish", "UsFrench", "UsSpanish"]);
+        let chosen = [Language::English, Language::French, Language::Spanish];
+        assert_eq!(chosen.map(Language::console_code), [1, 3, 4]);
+        assert_eq!(chosen.map(Language::folder), ["UsEnglish", "UsFrench", "UsSpanish"]);
+        // Automatic stands for one of them.
+        assert!(chosen.contains(&Language::Automatic.resolved()));
+    }
+
+    #[test]
+    fn automatic_takes_the_systems_language_where_the_disc_has_it() {
+        for (tag, language) in [
+            ("fr-FR", Language::French),
+            ("fr_CA.UTF-8", Language::French),
+            ("es-ES", Language::Spanish),
+            ("es_MX.UTF-8", Language::Spanish),
+            ("ca_ES.UTF-8@valencia", Language::Spanish),
+            ("gl", Language::Spanish),
+            ("eu-ES", Language::Spanish),
+            ("en-GB", Language::English),
+            ("de_DE.UTF-8", Language::English),
+            ("ja-JP", Language::English),
+            ("", Language::English),
+        ] {
+            assert_eq!(Language::for_tag(tag), language, "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_settings_file_without_a_language_is_automatic_and_a_chosen_one_stays() {
+        assert_eq!(Settings::from_toml("version = 2\n").unwrap().play.language, Language::Automatic);
+        // Before version 5, English was the default written into every file: it takes Automatic.
+        let old = |language: &str| Settings::from_toml(&format!("version = 4\n[play]\nlanguage = \"{language}\"\n")).unwrap().play.language;
+        assert_eq!(old("english"), Language::Automatic);
+        assert_eq!(old("french"), Language::French);
+        assert_eq!(old("spanish"), Language::Spanish);
+        // From version 5 a chosen English stays.
+        let read = Settings::from_toml("version = 5\n[play]\nlanguage = \"english\"\n").unwrap();
+        assert_eq!(read.play.language, Language::English);
     }
 }

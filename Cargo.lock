@@ -3301,8 +3301,10 @@ dependencies = [
 name = "sb4-settings"
 version = "1.0.1"
 dependencies = [
+ "objc2-foundation 0.3.2",
  "serde",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -4548,7 +4548,15 @@ The USA disc has the game in English, French and Spanish (`LocalizeData/UsEnglis
 console's language setting, which it asks the system configuration for once, as it starts
 (`IPL.LNG` in `shared2/sys/SYSCONF`: 1 English, 3 French, 4 Spanish). The Game page of the
 settings screen has the choice (`play.language`), in the launcher and in the F2 menu, where
-it says that it changes at the next start (Restart Game does that). The game program sets the
+it says that it changes at the next start (Restart Game does that). Its default is Automatic,
+the system's language where the disc has it (`Language::system`): French for French, Spanish
+for Spanish and the other languages of Spain (Catalan, Galician, Basque), else English; read
+once from the user's display language on Windows, the first preferred language on macOS, and
+`LANGUAGE`, `LC_ALL`, `LC_MESSAGES` or `LANG` on Linux. The row says which it comes to
+("Automatic (Español)"). Settings files from before version 5 had English written in them as
+the only default, so they take Automatic; French and Spanish stay, and from version 5 so does a
+chosen English. Checked in runs: `LANG=es_ES.UTF-8` gives the Spanish title, `de_DE.UTF-8` the
+English one. The game program sets the
 one byte in the configuration file at every start (`nand::set_language`; the rest of the
 file, which may be a console's own, is left as it is, and the file is written whole or not at
 all), where it used to be English from the day the file was first made. Checked in runs: with

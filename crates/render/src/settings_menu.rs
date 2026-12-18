@@ -1401,8 +1401,9 @@ mod tests {
         let update = press(&mut menu, RIGHT, &mut at, &current);
         assert_eq!(changes(&update)[0].1.play.in_background, sb4_settings::InBackground::Pause);
         press(&mut menu, DOWN, &mut at, &current);
+        // Automatic comes first, so one step right is English.
         let update = press(&mut menu, RIGHT, &mut at, &current);
-        assert_eq!(changes(&update)[0].1.play.language, sb4_settings::Language::French);
+        assert_eq!(changes(&update)[0].1.play.language, sb4_settings::Language::English);
         // Everything but the game's own table is as it was.
         assert_eq!(Settings { play: current.play.clone(), ..menu.settings.clone() }, current);
     }

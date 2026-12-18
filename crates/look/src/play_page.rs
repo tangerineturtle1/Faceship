@@ -30,13 +30,15 @@ impl Pages<'_> {
         rows.space(8.0);
         rows.heading(ui, cx, "Language");
         let languages = Language::ALL;
-        let labels: Vec<&str> = languages.iter().map(|l| l.label()).collect();
+        // Automatic says which it comes to here: "Automatic (Español)".
+        let automatic = format!("Automatic ({})", Language::system().label());
+        let labels: Vec<&str> = languages.iter().map(|l| if *l == Language::Automatic { automatic.as_str() } else { l.label() }).collect();
         let current = languages.iter().position(|l| *l == play.language);
         if let Some(i) = page::choice_row(ui, cx, rows, "Game language", "language", &labels, current, true) {
             play.language = languages[i];
         }
         let language = play.language;
-        host.next_start(ui, cx, rows, |r| r.play.language != language, "The language changes the next time the game starts.");
+        host.next_start(ui, cx, rows, |r| r.play.language.resolved() != language.resolved(), "The language changes the next time the game starts.");
 
         rows.space(8.0);
         rows.heading(ui, cx, "Text");

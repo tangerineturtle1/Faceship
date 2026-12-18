@@ -1570,8 +1570,8 @@ fn tables() -> &'static Tables {
 
 /// The table's column for `language`; none for English, which the table is written in.
 fn column(language: Language) -> Option<usize> {
-    match language {
-        Language::English => None,
+    match language.resolved() {
+        Language::English | Language::Automatic => None,
         Language::French => Some(0),
         Language::Spanish => Some(1),
     }

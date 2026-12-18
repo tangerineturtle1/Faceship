@@ -75,9 +75,12 @@ impl Harness {
             last_hovered: None,
             game,
         };
-        // Start from known settings whatever monitors this machine has.
-        harness.state.settings = Settings::default();
-        harness.state.saved = Settings::default();
+        // Start from known settings whatever monitors this machine has, in English whatever
+        // language it is set to (Automatic would follow it).
+        let mut known = Settings::default();
+        known.play.language = sb4_settings::Language::English;
+        harness.state.settings = known.clone();
+        harness.state.saved = known;
         harness.frame(vec![]);
         harness.frame(vec![]);
         harness
