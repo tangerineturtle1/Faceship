@@ -8,6 +8,7 @@ mod aes;
 mod container;
 mod extract;
 mod fst;
+mod replaced;
 mod wia;
 mod wii;
 
@@ -15,7 +16,8 @@ pub use aes::Aes128;
 pub use container::{Ciso, DiscImage, Wbfs, open_image};
 pub use wia::Wia;
 pub use extract::{ExtractSummary, extract_image, extract_partition, system_files};
-pub use fst::{BootInfo, Fst, FstFile};
+pub use fst::{BootInfo, Fst, FstFile, with_files_moved};
+pub use replaced::{replaced, replaced_in, set_replaced};
 pub use wii::{
     CLUSTER_DATA, CLUSTER_SIZE, DiscHeader, PartitionEntry, PartitionInfo, PartitionKind,
     PartitionReader, load_key_file, read_partition_table,

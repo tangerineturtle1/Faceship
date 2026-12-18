@@ -42,10 +42,11 @@ movements never pile sounds up.
 
 | Screen | Menu | Panel |
 |---|---|---|
-| Home | Play, Game Files, Settings, Music, Check for Updates, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
+| Home | Play, Game Files, Settings, Music, Mods, Check for Updates, Quit | None: a glass plate at the bottom right with Installed or what is missing, and the music playing |
 | Game Files | Game Folder, Disc Image, Common Key, Reload Look, Import Save, Save Options, Back | The three paths with Browse and Clear, what was read from the game, and "Save data": where the save is, when it was last written, its three files and its backups (on the two save items it comes first) |
 | Settings | Display, Graphics, Audio, Controls, VR, Back | That page's settings, ending in "Reset This Page". Graphics has "FPS counter": Off, On (a frame-rate counter in the game's own lettering) or Dev (a panel with frame times, 1% lows, a graph, CPU, GPU and memory use); F3 in the game switches |
 | Music | Shuffle, Music on/off, Back | The soundtrack in album order, each title the game has a recording of |
+| Mods | Installed, GameBanana, Open Mods Folder, Back | Installed: each folder in `mods/` beside the settings file with an On/Off switch (`[game] mods`, read by the game at its next start). GameBanana: the game's mods there; a click downloads the mod's zip (only one GameBanana's scan calls clean, from its hosts, with its MD5), unpacks it and installs it, turned on |
 | Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, HD Texture Pack, NVIDIA DLSS, Back | The version installed, the state of updating, the three settings, and what an update builds |
 
 Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space

@@ -1353,7 +1353,7 @@ pub fn game_process_running(exe_name: &str) -> bool {
 }
 
 /// Shows a folder in the system's file browser.
-fn open_folder(path: &Path) -> io::Result<()> {
+pub(crate) fn open_folder(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     let (program, path) = ("explorer", PathBuf::from(path.to_string_lossy().replace('/', "\\")));
     #[cfg(target_os = "macos")]

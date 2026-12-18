@@ -4516,6 +4516,41 @@ does (`game/app/src/text.rs`, hook `text_appear` at 80466870):
   letters, the bank Toad), which either use the same routine and follow the setting, or do not appear
   letter by letter.
 
+## Mods
+
+`[game] mods` lists the mods turned on, folders in `mods/` beside the settings file, the first
+winning where two replace the same file; `--mod <folder>` (given again for more) turns on
+those instead, for a run. A mod is laid out as the root of an SD card for Riivolution, as
+GameBanana's mods for the game come: `riivolution/*.xml` and the files they name, and maybe
+`riivolution/config/SB4E.xml`, the choices made in Riivolution or Dolphin. Without that file
+every option takes its first choice. It is `crates/hw/src/riivolution.rs` (the XML, after
+twoxy's port of Dolphin's `RiivolutionParser.cpp`) and `crates/hw/src/mods.rs` (the disc).
+
+- **The disc's files are never changed.** The game finds a file through the disc's file table
+  (FST), which the disc's loader puts in memory: the file's place on the disc and its size. A
+  replacing file may be larger, so each one gets a new place past the disc's last file, and
+  the table the game gets says that place and its size; the disc drive reads it from the mod's
+  folder. The names and the tree stay as they are.
+- **What is applied:** `<file>` and `<folder>` patches that replace whole files the disc has
+  (paths compared without case, as Riivolution does; a `disc` without a leading `/` names the
+  first file of that name anywhere, as Dolphin's `ApplyFilePatchToFST` does). **What is not, said in the log as
+  `[mods] not applied: …`:** parts of a file (`offset`, `fileoffset`, `length`), files the disc
+  does not have (`create`), patches to memory (`<memory>`: the game's program is native code
+  here, not the disc's), `main.dol` and saves (`<savegame>`); also a file missing from the mod,
+  a disc path the disc lacks, a patch whose `root` leaves the mod (skipped) and a file past the
+  disc's 16 GiB (skipped). A path that would leave the mod's folder is refused.
+- **Faceship's own readers of the game's files** (texts, title bar, the headset's room,
+  `--stage`) ask `sb4_disc::replaced`, so they read what the game reads.
+- **The launcher's Mods screen** (`launcher/src/mods_page.rs`, Home's fifth line, `--page
+  mods`): the folders in `mods/`, each switched on or off for the game's next start (the one
+  turned on first wins), the mods folder opened, and GameBanana's list of the game's mods
+  (`gamebanana.rs`, its public `apiv11`, game 6867). A click downloads the mod's first zip
+  that GameBanana's own scan calls clean, from GameBanana's hosts only, checks its MD5, unpacks
+  it (`mod_install.rs`: no names that leave the folder, no links, at most 4 GiB and 50,000
+  files) and installs each Riivolution root in it as a mod, turned on. Rar and 7z archives are
+  refused with what to do instead.
+- `[mods] N of the disc's files replaced by M mods` is said at start.
+
 ## Cutscene skip: looked for, not built
 
 Fast-forward is what gets through cutscenes. A true skip was looked for in the game's code and

@@ -8,7 +8,10 @@ pub mod app;
 pub mod audio;
 pub mod capture;
 pub mod extract;
+pub mod gamebanana;
 pub mod icns;
+pub mod mods_page;
+pub mod mod_install;
 #[cfg(test)]
 mod click_tests;
 pub use sb4_formats as formats;

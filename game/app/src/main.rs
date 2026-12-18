@@ -33,6 +33,8 @@ struct Options {
     disc: Option<PathBuf>,
     /// `--nand`: the console's internal storage (found when not given).
     nand: Option<PathBuf>,
+    /// `--mod`: mod folders turned on for this run, in place of the settings' own.
+    mods: Vec<PathBuf>,
     /// Stop after this many seconds and print where the guest is (for development).
     timeout: Option<u64>,
     verbosity: u32,
@@ -144,6 +146,7 @@ fn parse_options() -> Result<Options, String> {
     let mut options = Options {
         disc: None,
         nand: None,
+        mods: Vec::new(),
         timeout: None,
         verbosity: 1,
         headless: false,
@@ -215,6 +218,7 @@ fn parse_options() -> Result<Options, String> {
         match arg.as_str() {
             "--disc" => options.disc = Some(PathBuf::from(value()?)),
             "--nand" => options.nand = Some(PathBuf::from(value()?)),
+            "--mod" => options.mods.push(PathBuf::from(value()?)),
             "--timeout" => options.timeout = Some(value()?.parse().map_err(|_| "--timeout takes seconds".to_string())?),
             "--settings" => options.settings = Some(PathBuf::from(value()?)),
             "--press" => options.presses.push(parse_press(&value()?)?),
@@ -1382,7 +1386,7 @@ fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--stage <galaxy>[:<scenario>][@f<main loop frame>]] [--place <x>,<y>,<z>@f<frame>]... [--trace-mario <frame>[-<last>]] [--disc <folder with sys and files>] [--nand <dir>] [--mod <folder>]... [--timeout <s>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--trace-panes <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q]");
             return ExitCode::FAILURE;
         }
     };
@@ -1465,12 +1469,6 @@ fn main() -> ExitCode {
         Ok(dir) => dir,
         Err(e) => return fail(e),
     };
-    if let Some((stage, scenario, _)) = &options.stage {
-        if let Err(e) = warp::check_stage(&disc, stage, *scenario) {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    }
     let nand = find_nand(options.nand.clone());
     eprintln!("game files from {}, saves in {}", disc.display(), nand.display());
     let dol_path = disc.join("sys").join("main.dol");
@@ -1485,11 +1483,40 @@ fn main() -> ExitCode {
             sb4_code::ENTRY_POINT
         ));
     }
+    // The mods turned on, before the disc's file table is read: `--mod`, else the settings'.
+    let mods = if options.mods.is_empty() {
+        let dir = sb4_settings::Settings::mods_dir(&settings_file);
+        settings
+            .game
+            .mods
+            .iter()
+            .filter(|name| {
+                // A folder in the mods folder, not a path that leaves it.
+                let parts: Vec<_> = std::path::Path::new(name.as_str()).components().collect();
+                let one = matches!(parts.as_slice(), [std::path::Component::Normal(_)]) && !name.contains(['/', '\\']);
+                if !one {
+                    eprintln!("[mods] not applied: {name:?} is not the name of a folder in {}", dir.display());
+                }
+                one
+            })
+            .map(|name| dir.join(name))
+            .collect()
+    } else {
+        options.mods.clone()
+    };
+    sb4_hw::mods::set(mods);
     let (boot_bin, bi2_bin, fst_bin, ios) = match boot::read_boot_files(&disc) {
         Ok(files) => files,
         // (Why comes first: the launcher shows this line.)
         Err(e) => return fail(e.to_string()),
     };
+    // After the mods are applied: a mod may give a galaxy more scenarios.
+    if let Some((stage, scenario, _)) = &options.stage
+        && let Err(e) = warp::check_stage(&disc, stage, *scenario)
+    {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
 
     sb4_hw::diag::milestone("game program and boot files read");
     let mem = Mem::new();

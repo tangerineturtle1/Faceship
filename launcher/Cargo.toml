@@ -29,6 +29,13 @@ png = "0.17"
 serde = { version = "1", features = ["derive"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 toml = "1"
+# GameBanana, where the game's mods are shared (`src/gamebanana.rs`): its API's answers, the
+# requests, and the check of a download.
+serde_json = "1"
+ureq = "3"
+md-5 = "0.10"
+# Unpacking a downloaded mod (`src/mod_install.rs`).
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 # Linux: the screens, and the sound devices as the game names them, through the system's SDL 3.

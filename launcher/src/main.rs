@@ -40,7 +40,7 @@ sb4-launcher [options]: the FaceShip launcher
 
 Options for scripted screenshots:
   --screenshot <file.png>        save a picture of the window, then quit
-  --page <name>                  open on a screen: home, files, music, updates, settings, or a
+  --page <name>                  open on a screen: home, files, music, mods, updates, settings, or a
                                  settings page: display, graphics, audio, controls, vr; or
                                  playing, the screen shown while the game runs (without
                                  starting it)

@@ -735,6 +735,7 @@ impl LauncherApp {
             self.state.refresh_checks();
         }
         self.state.poll_extraction(now);
+        self.state.poll_mods();
 
         // The launcher stays behind the game; note when the game ends, and come back.
         if let Some(child) = &mut self.child {
