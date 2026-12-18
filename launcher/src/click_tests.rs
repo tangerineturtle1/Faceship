@@ -2089,7 +2089,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         reset(h);
         h.state.settings.vr.screen_width = sb4_settings::VR_SCREEN_WIDTH.1;
         h.state.settings.vr.screen_distance = sb4_settings::VR_SCREEN_DISTANCE.0;
-        h.state.settings.vr.curve = ScreenCurve::AroundYou;
+        h.state.settings.vr.set_curve(ScreenCurve::AroundYou);
         found.extend(look_at(h, "Widest VR screen", At::Page(Tab::Vr, &[])));
     }
 

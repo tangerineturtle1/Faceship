@@ -1318,6 +1318,94 @@ pub fn vr(hands: Option<(Remote, VrPad)>) {
     with_host(|h| h.hands(hands));
 }
 
+/// VR's full dive: how fast the player turns, -1 (left) to 1 (right), from the headset's
+/// controllers; read by the game's camera (an `f32`'s bits).
+static VR_TURN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static VR_SNAPS: std::sync::Mutex<f32> = std::sync::Mutex::new(0.0);
+static VR_VIEW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(VR_THEATER);
+
+/// The VR view in effect (see [`vr_view`]): none or the theater, immersive, full dive.
+pub const VR_THEATER: u8 = 0;
+pub const VR_IMMERSIVE: u8 = 1;
+pub const VR_FULL_DIVE: u8 = 2;
+
+/// VR's full dive: the smooth turn the controllers ask for now, in radians a second, right
+/// positive (see [`vr_turning`]).
+pub fn vr_turn(rate: f32) {
+    VR_TURN.store(if rate.is_finite() { rate } else { 0.0 }.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// VR's full dive: how fast the player turns now, in radians a second, right positive.
+pub fn vr_turning() -> f32 {
+    f32::from_bits(VR_TURN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// VR's full dive: a snap turn by `angle` radians, right positive (see [`vr_snapped`]).
+pub fn vr_snap(angle: f32) {
+    *VR_SNAPS.lock().unwrap() += angle;
+}
+
+/// VR's full dive: the snap turns asked for since last asked, in radians, right positive.
+pub fn vr_snapped() -> f32 {
+    std::mem::take(&mut *VR_SNAPS.lock().unwrap())
+}
+
+/// The VR view now in effect, as the game is shown in the headset ([`VR_THEATER`] without one).
+pub fn set_vr_view(view: u8) {
+    VR_VIEW.store(view, std::sync::atomic::Ordering::Relaxed);
+}
+
+static VR_HEAD: std::sync::Mutex<Option<([f32; 4], f32)>> = std::sync::Mutex::new(None);
+
+/// VR: the head's turn now, as a quaternion (x, y, z, w) in the seat's space (-z ahead, y up),
+/// and how wide the headset sees across from straight ahead (the tangent of the wider side's
+/// half angle, both eyes together); `None` without a headset. Full dive turns the game's camera
+/// by it, and widens its view to it.
+pub fn set_vr_head(head: Option<([f32; 4], f32)>) {
+    *VR_HEAD.lock().unwrap() = head;
+}
+
+/// VR: the head's turn and the headset's width now (see [`set_vr_head`]).
+pub fn vr_head() -> Option<([f32; 4], f32)> {
+    *VR_HEAD.lock().unwrap()
+}
+
+static VR_HUD_PULL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static VR_HUD_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+/// VR's views all round: the size the HUD's pieces at the screen's edges are drawn (see
+/// `sb4_settings::VrSettings::hud_scale`).
+pub fn set_vr_hud_scale(scale: f32) {
+    VR_HUD_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The size the HUD is drawn now (see [`set_vr_hud_scale`]); 1 but in a view all round.
+pub fn vr_hud_scale() -> f32 {
+    if vr_view() == VR_THEATER {
+        return 1.0;
+    }
+    f32::from_bits(VR_HUD_SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// VR's views all round: how far the HUD's pieces at the screen's edges are pulled in towards
+/// its middle (a share of the way there across; see `sb4_settings::VrSettings::hud_pull`).
+pub fn set_vr_hud_pull(pull: f32) {
+    VR_HUD_PULL.store(pull.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How far the HUD is pulled in now (see [`set_vr_hud_pull`]); 0 but in a view all round.
+pub fn vr_hud_pull() -> f32 {
+    if vr_view() == VR_THEATER {
+        return 0.0;
+    }
+    f32::from_bits(VR_HUD_PULL.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The VR view now in effect (see [`set_vr_view`]).
+pub fn vr_view() -> u8 {
+    VR_VIEW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// True when the mouse can drive the pointer, so the window should hide its own cursor over
 /// the picture (the game draws one). Not while another window is in front: then the game draws
 /// none, and the player would not see where the mouse is.

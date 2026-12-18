@@ -9,7 +9,7 @@ use crate::ui::widgets::{self, Kind, ROW, Rows, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{self, Align2, Color32, Id, Order, Rect, Sense, Ui, pos2, vec2};
-use sb4_settings::{EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VrSettings, VrTheme};
+use sb4_settings::{BEND_SAME, EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_CURVE_BEND, VR_HUD_PULL, VR_HUD_SCALE, VR_PANEL_DISTANCE, VR_PANEL_WIDTH, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VR_SNAP_ANGLES, VR_TURN_SPEED, VrServer, VrSettings, VrTheme, VrView};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// How long a short message stays up, in seconds.
@@ -605,18 +605,52 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         rows.note(ui, cx, "VR is not available on macOS.", color::FAINT);
         return;
     }
-    rows.heading(ui, cx, "VR theater");
+    rows.heading(ui, cx, "VR");
     switch_row(ui, cx, rows, "VR mode", "vr_enabled", &mut vr.enabled);
     rows.note(
         ui,
         cx,
-        "Plays in your headset (SteamVR or Meta Link) on a big screen, in the game's own 16:9.",
+        "Plays in your headset, as the View below shows it.",
         color::FAINT,
     );
     if let Some(note) = mode_note {
         rows.note(ui, cx, note, color::WARN);
     }
 
+    let servers = VrServer::offered();
+    let control = rows.labeled(ui, cx, "VR server", true);
+    let keys = rows.keys();
+    let items: Vec<String> = servers.iter().map(|v| v.label().to_string()).collect();
+    let current = servers.iter().position(|v| *v == vr.server);
+    if let Some(i) = dropdown(popup, picked, ui, cx, control, Id::new("vr_server"), vr.server.label(), items, current, keys) {
+        vr.server = servers[i];
+    }
+    rows.note(
+        ui,
+        cx,
+        if cfg!(windows) {
+            "Auto: the system's active VR runtime, then Virtual Desktop, Meta Link and SteamVR, whichever runs. One chosen here goes first. From the next start."
+        } else {
+            "Auto: WiVRn, Monado and SteamVR (ALVR too), whichever runs, then the system's active VR runtime. One chosen here goes first. From the next start."
+        },
+        color::FAINT,
+    );
+
+    let views = VrView::ALL;
+    let labels: Vec<&str> = views.iter().map(|v| v.label()).collect();
+    let current = views.iter().position(|v| *v == vr.view);
+    if let Some(i) = choice_row(ui, cx, rows, "View", "vr_view", &labels, current, true) {
+        vr.view = views[i];
+    }
+    rows.note(
+        ui,
+        cx,
+        "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. Full Dive: from Mario's own eyes.",
+        color::FAINT,
+    );
+
+    rows.space(8.0);
+    rows.heading(ui, cx, "VR theater");
     let themes = VrTheme::ALL;
     let control = rows.labeled(ui, cx, "Place", true);
     let keys = rows.keys();
@@ -655,11 +689,36 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| format!("{v:.2} m away"),
         true,
     );
+    let mut bend = vr.bend();
+    let shape = vr.clone();
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "Curve",
+        "vr_curve_bend",
+        &mut bend,
+        (VR_CURVE_BEND.0, VR_CURVE_BEND.1, 0.01, 0.05),
+        |v| {
+            let mut curved = shape.clone();
+            curved.set_bend(v);
+            let fills = curved.degrees_wide();
+            match ScreenCurve::of_bend(v) {
+                Some(preset) => format!("{:.0}%  {}, {fills:.0}°", v * 100.0, preset.label()),
+                None => format!("{:.0}%  {fills:.0}°", v * 100.0),
+            }
+        },
+        true,
+    );
+    if (bend - vr.bend()).abs() >= BEND_SAME / 2.0 {
+        vr.set_bend(bend);
+    }
     let curves = ScreenCurve::ALL;
     let labels: Vec<&str> = curves.iter().map(|c| c.label()).collect();
-    let current = curves.iter().position(|c| *c == vr.curve);
-    if let Some(i) = choice_row(ui, cx, rows, "Curve", "vr_curve", &labels, current, true) {
-        vr.curve = curves[i];
+    // (lit only while the slider is exactly on it)
+    let current = ScreenCurve::of_bend(vr.bend()).and_then(|on| curves.iter().position(|c| *c == on));
+    if let Some(i) = choice_row(ui, cx, rows, "Curve (Presets)", "vr_curve", &labels, current, true) {
+        vr.set_curve(curves[i]);
     }
     let control = rows.labeled(ui, cx, "Position", true);
     let button = Rect::from_min_size(control.min, vec2((200.0 * s).min(control.width()), control.height()));
@@ -677,6 +736,77 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         "Puts the screen in front of where you are looking. In the game, hold both grips for a second.",
         color::FAINT,
     );
+
+    rows.space(8.0);
+    rows.heading(ui, cx, "Immersive and Full Dive");
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "Panel width",
+        "vr_panel_width",
+        &mut vr.panel_width,
+        (VR_PANEL_WIDTH.0, VR_PANEL_WIDTH.1, 0.1, 0.1),
+        |v| format!("{v:.1} m"),
+        true,
+    );
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "Panel distance",
+        "vr_panel_distance",
+        &mut vr.panel_distance,
+        (VR_PANEL_DISTANCE.0, VR_PANEL_DISTANCE.1, 0.05, 0.1),
+        |v| format!("{v:.2} m away"),
+        true,
+    );
+    rows.note(ui, cx, "The panel the game's HUD, menus and pointer are on, in front of you (in Full Dive, as wide as the headset sees).", color::FAINT);
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "HUD pull-in",
+        "vr_hud_pull",
+        &mut vr.hud_pull,
+        (VR_HUD_PULL.0, VR_HUD_PULL.1, 0.01, 0.05),
+        |v| format!("{:.0}%", v * 100.0),
+        true,
+    );
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "HUD size",
+        "vr_hud_scale",
+        &mut vr.hud_scale,
+        (VR_HUD_SCALE.0, VR_HUD_SCALE.1, 0.01, 0.05),
+        |v| format!("{:.0}%", v * 100.0),
+        true,
+    );
+    rows.note(ui, cx, "Pulls the HUD in from the edges of your view towards the middle (more across than up and down), and sizes it. The pointer still reaches everywhere.", color::FAINT);
+    let turns = ["Smooth", "Snap"];
+    if let Some(i) = choice_row(ui, cx, rows, "Turning", "vr_snap_turn", &turns, Some(usize::from(vr.snap_turn)), true) {
+        vr.snap_turn = i == 1;
+    }
+    slider_row(
+        ui,
+        cx,
+        rows,
+        "Turn speed",
+        "vr_turn_speed",
+        &mut vr.turn_speed,
+        (VR_TURN_SPEED.0, VR_TURN_SPEED.1, 5.0, 15.0),
+        |v| format!("{v:.0}° a second"),
+        !vr.snap_turn,
+    );
+    let angles: Vec<String> = VR_SNAP_ANGLES.iter().map(|a| format!("{a:.0}°")).collect();
+    let labels: Vec<&str> = angles.iter().map(String::as_str).collect();
+    let current = VR_SNAP_ANGLES.iter().position(|a| *a == vr.snap_angle);
+    if let Some(i) = choice_row(ui, cx, rows, "Snap angle", "vr_snap_angle", &labels, current, vr.snap_turn) {
+        vr.snap_angle = VR_SNAP_ANGLES[i];
+    }
+    rows.note(ui, cx, "Full Dive: the right stick turns you, smoothly or a step at a time.", color::FAINT);
 
     rows.space(8.0);
     rows.heading(ui, cx, "Headset");

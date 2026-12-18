@@ -85,7 +85,9 @@ const PANE_LINK: u32 = 0x04;
 const PANE_PARENT: u32 = 0x0c;
 const PANE_CHILDREN: u32 = 0x14;
 const PANE_TRANSLATE_X: u32 = 0x2c;
+const PANE_TRANSLATE_Y: u32 = 0x30;
 const PANE_SCALE_X: u32 = 0x44;
+const PANE_SCALE_Y: u32 = 0x48;
 const PANE_WIDTH: u32 = 0x4c;
 /// The pane's matrix into the layout's view, 3×4 row-major; row 0 gives x.
 const PANE_GLOBAL_MATRIX: u32 = 0x84;
@@ -127,6 +129,16 @@ static CULL_MARGIN: AtomicU32 = AtomicU32::new(0);
 /// The margin with path tracing on: a thing just outside the picture casts its shadow into it and
 /// lights what is in it. (Mario is about 170 units tall; most of what stands about is under 1000.)
 const TRACED_MARGIN: u32 = 2000;
+
+/// VR's views all round (immersive, full dive): the head looks all round from the game's camera,
+/// so what is beside and behind it is drawn too, as far as this (in the game's units: about
+/// 200 m); and the cutscenes' cinema bars are not drawn, as there is no edge of a screen for
+/// them to frame.
+const ALL_ROUND_MARGIN: u32 = 20_000;
+/// Full dive: the game's camera turns with the head and sees as wide as the headset, so the
+/// game's own culling holds, but for what the headset sees above and below the game's 16:9 and
+/// the head's turn since the frame was made: this far (about 20 m).
+const DIVE_MARGIN: u32 = 2_000;
 
 /// Development aid: print every layout pane's placement while set.
 static TRACE: AtomicBool = AtomicBool::new(false);
@@ -284,6 +296,18 @@ pub fn set_path_tracing(on: bool) {
     CULL_MARGIN.store(if on { margin } else { 0 }, Ordering::Relaxed);
 }
 
+/// VR's immersive view and full dive: what is beside and behind the game's camera is drawn too.
+fn immersive_margin() -> u32 {
+    static MARGIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    match sb4_input::vr_view() {
+        sb4_input::VR_THEATER => return 0,
+        sb4_input::VR_FULL_DIVE if crate::full_dive::head_turns_camera() => return DIVE_MARGIN,
+        _ => {}
+    }
+    // (`SB4_IMMERSIVE_MARGIN`: development aid, another margin.)
+    *MARGIN.get_or_init(|| std::env::var("SB4_IMMERSIVE_MARGIN").ok().and_then(|v| v.parse().ok()).unwrap_or(ALL_ROUND_MARGIN))
+}
+
 /// How much wider than 16:9 the picture is.
 fn widening() -> f32 {
     LAYOUT_WIDTH.load(Ordering::Relaxed) as f32 / NATIVE_WIDTH as f32
@@ -385,7 +409,7 @@ pub fn hle_cull_aspect(c: &mut Cpu) {
 pub fn hle_cull_frustum(c: &mut Cpu) {
     let planes = c.r[4];
     orig_fn_80231210(c);
-    let margin = CULL_MARGIN.load(Ordering::Relaxed);
+    let margin = CULL_MARGIN.load(Ordering::Relaxed).max(immersive_margin());
     if margin > 0 {
         for plane in 0..6 {
             let distance = planes + plane * 16 + 12;
@@ -537,10 +561,41 @@ fn narrow(mem: Mem, matrix: u32, origin: f32, factor: f32) {
     mem.wf32(matrix + 12, origin + (x - origin) * factor);
 }
 
-/// A layout pane's matrices, widened: see the module notes. The game calls this for every pane
-/// of every layout it draws, each frame, parents before children.
+/// VR's views all round: of the HUD's pull towards the middle (`sb4_input::vr_hud_pull`), the
+/// share up and down (across it is all of it).
+const HUD_PULL_DOWN: f32 = 0.5;
+
+/// A layout pane's matrices, widened (see the module notes), and in VR's views all round its
+/// HUD pulled in from the edges and sized: an anchor docked to the screen, at the top of its
+/// layout, is placed nearer the middle and scaled, with all that hangs from it. (The pointer's anchor hangs from a pane
+/// the game moves to where the remote points: it is not docked, and stays.) The game calls this
+/// for every pane of every layout it draws, each frame, parents before children.
 #[unsafe(no_mangle)]
 pub fn hle_pane_matrix(c: &mut Cpu) {
+    let (pane, info, mem) = (c.r[3], c.r[4], c.mem);
+    let (pull, size) = (sb4_input::vr_hud_pull(), sb4_input::vr_hud_scale());
+    let pulled = ((pull > 0.0 || size != 1.0)
+        && mem.r8(info + DRAW_INFO_FLAGS) & DRAW_INFO_LOCATION_ADJUST != 0
+        && mem.r8(pane + PANE_FLAGS) & PANE_LOCATION_ADJUST != 0
+        && !anchored_above(mem, pane)
+        && docked(mem, pane))
+    .then(|| {
+        let at = [PANE_TRANSLATE_X, PANE_TRANSLATE_Y, PANE_SCALE_X, PANE_SCALE_Y].map(|o| mem.rf32(pane + o));
+        mem.wf32(pane + PANE_TRANSLATE_X, at[0] * (1.0 - pull));
+        mem.wf32(pane + PANE_TRANSLATE_Y, at[1] * (1.0 - pull * HUD_PULL_DOWN));
+        mem.wf32(pane + PANE_SCALE_X, at[2] * size);
+        mem.wf32(pane + PANE_SCALE_Y, at[3] * size);
+        at
+    });
+    widened_pane_matrix(c);
+    if let Some(at) = pulled {
+        for (o, v) in [PANE_TRANSLATE_X, PANE_TRANSLATE_Y, PANE_SCALE_X, PANE_SCALE_Y].into_iter().zip(at) {
+            mem.wf32(pane + o, v);
+        }
+    }
+}
+
+fn widened_pane_matrix(c: &mut Cpu) {
     let width = LAYOUT_WIDTH.load(Ordering::Relaxed);
     let (pane, info, mem) = (c.r[3], c.r[4], c.mem);
     if width == NATIVE_WIDTH || mem.r8(info + DRAW_INFO_FLAGS) & DRAW_INFO_LOCATION_ADJUST == 0 {
@@ -681,16 +736,33 @@ pub fn hle_pane_draw(c: &mut Cpu) {
         && !backdrop_sized(mem, pane)
         && docked(mem, pane)
         && outside_16_9(pane_across(mem, pane), width);
-    if !hidden {
+    let bar = sb4_input::vr_view() != sb4_input::VR_THEATER && cinema_bar(mem, pane);
+    if !hidden && !bar {
         orig_fn_805a7690(c);
         return;
     }
     if TRACE.load(Ordering::Relaxed) {
-        eprintln!("[panes] {info:08x} {:<16} not drawn: past the 16:9 edge", pane_name(mem, pane));
+        let why = if bar { "a cinema bar, in VR's view all round" } else { "past the 16:9 edge" };
+        eprintln!("[panes] {info:08x} {:<16} not drawn: {why}", pane_name(mem, pane));
     }
     mem.w32(pane, NULL_PANE_VTABLE);
     orig_fn_805a7690(c);
     mem.w32(pane, class);
+}
+
+/// Whether `pane` is one of the cutscenes' two cinema bars: the pictures `FrameU` and `FrameD`
+/// of the `CinemaFrame` pane (`LayoutData/CinemaFrame.arc`).
+fn cinema_bar(mem: Mem, pane: u32) -> bool {
+    if mem.r32(pane) != PICTURE_VTABLE {
+        return false;
+    }
+    let parent = mem.r32(pane + PANE_PARENT);
+    (named(mem, pane, b"FrameU") || named(mem, pane, b"FrameD")) && parent != 0 && named(mem, parent, b"CinemaFrame")
+}
+
+/// Whether a pane's name is `name` (without making a string of it: asked of every picture drawn).
+fn named(mem: Mem, pane: u32, name: &[u8]) -> bool {
+    name.iter().enumerate().all(|(i, &b)| mem.r8(pane + PANE_NAME + i as u32) == b) && (name.len() >= 16 || mem.r8(pane + PANE_NAME + name.len() as u32) == 0)
 }
 
 /// A pane's name, for tracing.
