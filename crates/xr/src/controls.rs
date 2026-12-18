@@ -27,6 +27,8 @@ use std::io::Write;
 const PRESS: (f32, f32) = (0.55, 0.35);
 /// The stick, as the D-pad, presses a direction past this.
 const DPAD: f32 = 0.6;
+/// VR's full dive: the right stick across turns past this.
+const TURN_DEAD: f32 = 0.2;
 /// A hand moving faster than this, in metres a second, is a shake.
 const SHAKE_SPEED: f32 = 2.2;
 /// Both grips held this long recentre the view, in seconds.
@@ -61,6 +63,9 @@ pub struct Reading {
     /// The left stick's click held on its own: fast-forward (with the right one too it opens
     /// the settings menu instead, see [`sb4_input::StickAlone`]).
     pub fast_forward: bool,
+    /// VR's full dive: the right stick across, -1 (left) to 1 (right), the turn it asks for (it
+    /// is then not the D-pad's left and right).
+    pub turn: f32,
 }
 
 pub(crate) struct Controls {
@@ -91,6 +96,8 @@ pub(crate) struct Controls {
     since_kind: u32,
     menus: MenuButtons,
     fast: sb4_input::StickAlone,
+    /// VR's full dive: the right stick across turns the player.
+    pub(crate) turning: bool,
 }
 
 /// An action, where bindings are suggested for it.
@@ -284,6 +291,7 @@ impl Unattached {
             since_kind: KIND_EVERY,
             menus: MenuButtons::default(),
             fast: sb4_input::StickAlone::default(),
+            turning: false,
         })
     }
 }
@@ -366,8 +374,9 @@ impl Controls {
         set(right[3] && !options, button::ONE);
         set(menus[RIGHT], button::PLUS);
         let [x, y] = sticks[RIGHT];
-        set(x < -DPAD, button::LEFT);
-        set(x > DPAD, button::RIGHT);
+        let turn = if self.turning && x.abs() > TURN_DEAD { (x - TURN_DEAD * x.signum()) / (1.0 - TURN_DEAD) } else { 0.0 };
+        set(!self.turning && x < -DPAD, button::LEFT);
+        set(!self.turning && x > DPAD, button::RIGHT);
         set(y > DPAD, button::UP);
         set(y < -DPAD, button::DOWN);
         // Left hand: the Nunchuk.
@@ -415,7 +424,7 @@ impl Controls {
             both_sticks: options || both_menus,
             ..Nav::default()
         });
-        Reading { remote: active.then_some(remote), recenter, nav, kind: self.kind, fast_forward }
+        Reading { remote: active.then_some(remote), recenter, nav, kind: self.kind, fast_forward, turn }
     }
 
     /// Makes the right controller rumble (the remote's motor) or stops it.

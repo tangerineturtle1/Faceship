@@ -1817,7 +1817,14 @@ impl App {
             vr.session.recenter();
         }
         let views = vr.session.views(&frame)?;
-        let reading = vr.session.controls(&frame, &vr.screen, sb4_input::rumbling());
+        let mut reading = vr.session.controls(&frame, &vr.screen, sb4_input::rumbling());
+        // Full dive: the right stick turns, and the Nunchuk's stick moves Mario the way the head faces.
+        if vr.dive {
+            sb4_input::vr_turn(reading.turn);
+            if let (Some(remote), Some(views)) = (reading.remote.as_mut(), views.as_ref()) {
+                remote.stick = crate::vr::turned_stick(remote.stick, crate::vr::head_turn(views));
+            }
+        }
         sb4_input::vr(reading.remote.map(|remote| (remote, reading.kind)));
         self.menu.vr_fast_forward = reading.fast_forward;
         if reading.recenter {
@@ -1844,6 +1851,14 @@ impl App {
             let mut both = true;
             for (eye, view) in views.iter().enumerate() {
                 let image = vr.session.eye_image(eye, vr.eye_size)?;
+                // The immersive view: the game's own frame, seen from this eye.
+                if vr.immersive {
+                    match self.pace.current.as_ref() {
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views)))?,
+                        None => both = false,
+                    }
+                    continue;
+                }
                 let building = sb4_perf::timing();
                 let room = vr.room.frame(view, units, frame.shown_at);
                 sb4_perf::slow_over("room frame built", building, Duration::ZERO);
@@ -1856,7 +1871,7 @@ impl App {
                 drawn = Some(*views);
             }
         }
-        vr.session.end(&frame, drawn.as_ref(), screen.map(|_| &vr.screen))?;
+        vr.session.end(&frame, drawn.as_ref(), screen.filter(|_| !vr.immersive).map(|_| &vr.screen))?;
         Ok(VrStep::Drew)
     }
 

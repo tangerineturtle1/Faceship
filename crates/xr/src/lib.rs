@@ -398,6 +398,12 @@ impl Session {
 
     /// Reads the controllers for `frame`, pointing at `screen`, and rumbles the right one if
     /// `rumble`.
+    /// VR's full dive: the right stick across turns the player instead of pressing the D-pad's
+    /// left and right ([`Reading::turn`]).
+    pub fn set_turning(&mut self, on: bool) {
+        self.controls.turning = on;
+    }
+
     pub fn controls(&mut self, frame: &Frame, screen: &Screen, rumble: bool) -> Reading {
         if !self.focused {
             self.controls.rumble(&self.session, false);

@@ -1847,6 +1847,55 @@ impl From<VrTheme> for String {
     }
 }
 
+/// How the game is seen in VR: on a screen in a room of its own (the theater); all round you from
+/// the game's own camera, which your head looks round in (immersive); or all round you from
+/// Mario's own eyes (full dive).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum VrView {
+    #[default]
+    Theater,
+    Immersive,
+    FullDive,
+}
+
+impl VrView {
+    pub const ALL: [Self; 3] = [Self::Theater, Self::Immersive, Self::FullDive];
+
+    /// The game's world all round the player (immersive or full dive), not the theater.
+    pub fn all_round(self) -> bool {
+        self != Self::Theater
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theater => "Theater",
+            Self::Immersive => "Immersive",
+            Self::FullDive => "Full Dive",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Theater => "theater",
+            Self::Immersive => "immersive",
+            Self::FullDive => "full_dive",
+        }
+    }
+}
+
+impl From<String> for VrView {
+    fn from(name: String) -> Self {
+        Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(name.trim())).unwrap_or_default()
+    }
+}
+
+impl From<VrView> for String {
+    fn from(view: VrView) -> String {
+        view.name().into()
+    }
+}
+
 /// How the screen curves round you, in VR.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
@@ -1992,6 +2041,8 @@ pub const VR_MAX_ARC: f32 = 300.0 * std::f32::consts::PI / 180.0;
 pub struct VrSettings {
     /// Play in a VR headset, through the OpenXR runtime, instead of on the monitor.
     pub enabled: bool,
+    /// On a screen in a room, or all round you (from the next start).
+    pub view: VrView,
     pub theme: VrTheme,
     /// The screen's width, in metres. Its height keeps the game's 16:9.
     pub screen_width: f32,
@@ -2005,6 +2056,7 @@ impl Default for VrSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            view: VrView::Theater,
             theme: VrTheme::Starship,
             screen_width: 4.0,
             screen_distance: 3.0,
@@ -2017,7 +2069,7 @@ impl Default for VrSettings {
 impl VrSettings {
     /// The defaults, keeping whether VR is on: what the VR page's reset gives.
     pub fn reset(&self) -> Self {
-        Self { enabled: self.enabled, ..Self::default() }
+        Self { enabled: self.enabled, view: self.view, ..Self::default() }
     }
 
     /// The screen's height, in metres.

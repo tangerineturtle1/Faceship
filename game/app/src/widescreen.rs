@@ -128,6 +128,14 @@ static CULL_MARGIN: AtomicU32 = AtomicU32::new(0);
 /// lights what is in it. (Mario is about 170 units tall; most of what stands about is under 1000.)
 const TRACED_MARGIN: u32 = 2000;
 
+/// VR's immersive view: the head looks all round from the game's camera, so what is beside and
+/// behind it is drawn too, as far as this (in the game's units: about 200 m).
+static IMMERSIVE_MARGIN: AtomicU32 = AtomicU32::new(0);
+/// VR's view all round (immersive): the cutscenes' cinema bars are not drawn, as there is no
+/// edge of a screen for them to frame.
+static ALL_ROUND: AtomicBool = AtomicBool::new(false);
+const ALL_ROUND_MARGIN: u32 = 20_000;
+
 /// Development aid: print every layout pane's placement while set.
 static TRACE: AtomicBool = AtomicBool::new(false);
 
@@ -284,6 +292,15 @@ pub fn set_path_tracing(on: bool) {
     CULL_MARGIN.store(if on { margin } else { 0 }, Ordering::Relaxed);
 }
 
+/// VR's immersive view is on (for the run: the view is chosen for the next start): what is
+/// beside and behind the game's camera is drawn too.
+pub fn set_vr_immersive(on: bool) {
+    // (`SB4_IMMERSIVE_MARGIN`: development aid, another margin.)
+    let margin = std::env::var("SB4_IMMERSIVE_MARGIN").ok().and_then(|v| v.parse().ok()).unwrap_or(ALL_ROUND_MARGIN);
+    IMMERSIVE_MARGIN.store(if on { margin } else { 0 }, Ordering::Relaxed);
+    ALL_ROUND.store(on, Ordering::Relaxed);
+}
+
 /// How much wider than 16:9 the picture is.
 fn widening() -> f32 {
     LAYOUT_WIDTH.load(Ordering::Relaxed) as f32 / NATIVE_WIDTH as f32
@@ -385,7 +402,7 @@ pub fn hle_cull_aspect(c: &mut Cpu) {
 pub fn hle_cull_frustum(c: &mut Cpu) {
     let planes = c.r[4];
     orig_fn_80231210(c);
-    let margin = CULL_MARGIN.load(Ordering::Relaxed);
+    let margin = CULL_MARGIN.load(Ordering::Relaxed).max(IMMERSIVE_MARGIN.load(Ordering::Relaxed));
     if margin > 0 {
         for plane in 0..6 {
             let distance = planes + plane * 16 + 12;
@@ -681,16 +698,33 @@ pub fn hle_pane_draw(c: &mut Cpu) {
         && !backdrop_sized(mem, pane)
         && docked(mem, pane)
         && outside_16_9(pane_across(mem, pane), width);
-    if !hidden {
+    let bar = ALL_ROUND.load(Ordering::Relaxed) && cinema_bar(mem, pane);
+    if !hidden && !bar {
         orig_fn_805a7690(c);
         return;
     }
     if TRACE.load(Ordering::Relaxed) {
-        eprintln!("[panes] {info:08x} {:<16} not drawn: past the 16:9 edge", pane_name(mem, pane));
+        let why = if bar { "a cinema bar, in VR's view all round" } else { "past the 16:9 edge" };
+        eprintln!("[panes] {info:08x} {:<16} not drawn: {why}", pane_name(mem, pane));
     }
     mem.w32(pane, NULL_PANE_VTABLE);
     orig_fn_805a7690(c);
     mem.w32(pane, class);
+}
+
+/// Whether `pane` is one of the cutscenes' two cinema bars: the pictures `FrameU` and `FrameD`
+/// of the `CinemaFrame` pane (`LayoutData/CinemaFrame.arc`).
+fn cinema_bar(mem: Mem, pane: u32) -> bool {
+    if mem.r32(pane) != PICTURE_VTABLE {
+        return false;
+    }
+    let parent = mem.r32(pane + PANE_PARENT);
+    (named(mem, pane, b"FrameU") || named(mem, pane, b"FrameD")) && parent != 0 && named(mem, parent, b"CinemaFrame")
+}
+
+/// Whether a pane's name is `name` (without making a string of it: asked of every picture drawn).
+fn named(mem: Mem, pane: u32, name: &[u8]) -> bool {
+    name.iter().enumerate().all(|(i, &b)| mem.r8(pane + PANE_NAME + i as u32) == b) && (name.len() >= 16 || mem.r8(pane + PANE_NAME + name.len() as u32) == 0)
 }
 
 /// A pane's name, for tracing.

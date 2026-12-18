@@ -9,7 +9,7 @@ use crate::ui::widgets::{self, Kind, ROW, Rows, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color, fade};
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{self, Align2, Color32, Id, Order, Rect, Sense, Ui, pos2, vec2};
-use sb4_settings::{EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VrSettings, VrTheme};
+use sb4_settings::{EYE_RESOLUTIONS, EyeResolution, ScreenCurve, VR_SCREEN_DISTANCE, VR_SCREEN_WIDTH, VrSettings, VrTheme, VrView};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// How long a short message stays up, in seconds.
@@ -616,6 +616,19 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     if let Some(note) = mode_note {
         rows.note(ui, cx, note, color::WARN);
     }
+
+    let views = VrView::ALL;
+    let labels: Vec<&str> = views.iter().map(|v| v.label()).collect();
+    let current = views.iter().position(|v| *v == vr.view);
+    if let Some(i) = choice_row(ui, cx, rows, "View", "vr_view", &labels, current, true) {
+        vr.view = views[i];
+    }
+    rows.note(
+        ui,
+        cx,
+        "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. Full Dive: from Mario's own eyes. From the next start.",
+        color::FAINT,
+    );
 
     let themes = VrTheme::ALL;
     let control = rows.labeled(ui, cx, "Place", true);
