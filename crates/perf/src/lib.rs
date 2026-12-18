@@ -403,6 +403,10 @@ mod tests {
     fn the_sampler_sees_a_busy_thread_and_the_memory() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         set_mode(DEV);
+        // 4 MiB of the program's own, written so that it is resident: a test program alone holds
+        // less than the 1 MiB looked for below on Linux (about 300 KiB of RssAnon), where Windows
+        // counts more of it as private.
+        let held = std::hint::black_box(vec![1u8; 4 << 20]);
         system::start_sampler();
         let burner = std::thread::Builder::new()
             .name("burner".into())
@@ -427,5 +431,6 @@ mod tests {
         let counted = !cfg!(target_os = "linux") || std::fs::read_to_string("/proc/self/status").is_ok_and(|s| s.contains("RssAnon:"));
         assert!(s.process_private.map_or(!counted, |p| p > 1 << 20) && s.process_working_set.unwrap() > 1 << 20, "{s:?}");
         assert!(s.system_total.unwrap() >= s.system_used.unwrap());
+        drop(held);
     }
 }
