@@ -1,0 +1,581 @@
+//! VR's full dive (`sb4_settings::VrView::FullDive`): the game's camera at Mario's eyes.
+//!
+//! Each time the game sets its camera's view (`MR::setCameraViewMtx`), the view is put at Mario's
+//! eyes (his eye joint, so the view goes with his animation), looking the way the player's
+//! body faces, laid flat on the ground he stands on. That way starts as the game's own camera
+//! looks, goes along with his ground as his gravity turns, and is turned by the headset's right
+//! stick (`sb4_input::vr_turning`). The renderer turns the view further by the player's head
+//! (VR's immersive drawing), and the Nunchuk's stick is turned the way the head faces before the
+//! game reads it, so Mario moves where the player looks. His body is hidden meanwhile, all but
+//! his gloves, which go where the player's hands are. While an event camera or a demo runs
+//! (cutscenes, the start of a level), the game's own camera is left as it is, his body shown
+//! again, and the way the body faces starts again from the game's camera afterwards.
+//!
+//! The camera context (`CameraContext`, scene object 24) keeps the view at +0x14 and its inverse
+//! at +0x44, as 3×4 matrices by rows: `MR::getCameraViewMtx` and `MR::getCameraInvViewMtx` read
+//! them for everything else (culling, effects, sound), so both are written. Function names and
+//! addresses are the public decompilation's (Garigari, `config/SB4E01/symbols.txt`).
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use sb4_runtime::Cpu;
+
+use crate::warp::{call, mario_is_there};
+
+unsafe extern "Rust" {
+    /// `MR::setCameraViewMtx(mtx, bool, bool, vec)`: puts the view into the camera context.
+    safe fn orig_fn_8001ce60(c: &mut Cpu);
+    /// `MR::getSceneObjHolder()` and `SceneObjHolder::getObj(this, id)`.
+    safe fn fn_8045a970(c: &mut Cpu);
+    safe fn fn_80459a00(c: &mut Cpu);
+    /// `MR::getPlayerPos()`: where Mario stands (a pointer to three floats).
+    safe fn fn_8004f0f0(c: &mut Cpu);
+    /// `MR::getPlayerUpVec(out)`: his up, against his gravity.
+    safe fn fn_8004f3d0(c: &mut Cpu);
+    /// `CameraContext::updateProjectionMtx(this)`: the camera's projection, from its field of view.
+    safe fn orig_fn_801118a0(c: &mut Cpu);
+    /// `MR::isEventCameraActive()` and `MR::isDemoActive()`.
+    safe fn fn_8001d390(c: &mut Cpu);
+    safe fn fn_80020b80(c: &mut Cpu);
+    /// `MarioAccess::getPlayerActor()`: Mario's actor.
+    safe fn fn_803b7310(c: &mut Cpu);
+    /// `MR::getJointIndex(actor, name)` (-1 for none of that name) and `MR::getJointMtx(actor,
+    /// name)` (the joint's matrix in the world, 3×4 by rows; past the joints for none).
+    safe fn fn_8002d610(c: &mut Cpu);
+    safe fn fn_8002d530(c: &mut Cpu);
+    /// `MarioActor::updateFace()`: shows his face model and its expression; and `MR::hideModel(actor)`.
+    safe fn orig_fn_803c8f30(c: &mut Cpu);
+    safe fn fn_80034350(c: &mut Cpu);
+    /// `MR::getJ3DModel(actor)`.
+    safe fn fn_80042c70(c: &mut Cpu);
+    /// `ScenarioSelectScene::update(this)` and `ScenarioSelectScene::isActive(this)`: the scene a
+    /// galaxy's star is picked in.
+    safe fn orig_fn_80456dc0(c: &mut Cpu);
+    safe fn fn_804570a0(c: &mut Cpu);
+    /// `ModelHolder::updateMtx(this, mtx)`: puts a model (Mario's gloves among them) where `mtx` says.
+    safe fn orig_fn_804094f0(c: &mut Cpu);
+}
+
+/// The camera context among the scene's objects.
+const CAMERA_CONTEXT: u32 = 24;
+/// Where the camera context keeps its field of view (`CameraContext::setFovy`).
+const CONTEXT_FOVY: u32 = 0xC0;
+/// Where the camera context keeps the view and its inverse.
+const VIEW: u32 = 0x14;
+const INVERSE_VIEW: u32 = 0x44;
+/// Where the eyes are: the joint between Mario's eyes; without it, this high over where he
+/// stands, in the game's units (he is about 170 tall).
+const EYE_JOINT: &[u8] = b"EyePosition\0";
+const EYE_HEIGHT: f32 = 150.0;
+/// From the eye joint (at his chin, where the neck meets the head) to his eyes: up along his up,
+/// and ahead the way the body faces, in the game's units. `SB4_DIVE_EYE=<up>,<ahead>` puts them
+/// elsewhere (a development aid, read once).
+const EYE_RAISE: f32 = 18.0;
+const EYE_AHEAD: f32 = 14.0;
+
+fn eye_offset() -> (f32, f32) {
+    static SET: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        let asked = std::env::var("SB4_DIVE_EYE").ok().and_then(|v| {
+            let (up, ahead) = v.split_once(',')?;
+            Some((up.trim().parse().ok()?, ahead.trim().parse().ok()?))
+        });
+        asked.unwrap_or((EYE_RAISE, EYE_AHEAD))
+    })
+}
+/// Mario's models (`MarioActor` +0xF00): the body's for each of his forms, where the table has
+/// them (slot 6 is never filled; Cloud Mario's cap is an actor of its own, [`CLOUD_CAP`]). His
+/// face and his gloves are models of their own (see [`hle_mario_face`] and [`hle_glove_mtx`]).
+const MODELS: u32 = 0xF00;
+const BODY_MODELS: [u32; 8] = [0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x28, 0x2C];
+/// A model's data (`J3DModel` +4), its joints and how many (`J3DModelData` +0x28, +0x2C), a
+/// joint's first material (`J3DJoint` +0x58), a material's next and its shape (+4, +8), and the
+/// shape's flags (+0xC), where bit 0 hides it (as `MR::hideJoint` does).
+const MODEL_DATA: u32 = 4;
+const JOINTS: u32 = 0x28;
+const JOINT_COUNT: u32 = 0x2C;
+const JOINT_MATERIAL: u32 = 0x58;
+const MATERIAL_NEXT: u32 = 4;
+const MATERIAL_SHAPE: u32 = 8;
+const SHAPE_FLAGS: u32 = 0xC;
+const SHAPE_HIDDEN: u32 = 1;
+/// Cloud Mario's cap, an actor of its own (`MarioActor` +0xEF0).
+const CLOUD_CAP: u32 = 0xEF0;
+/// The matrices his left and right gloves are put by (`MarioActor` +0x328 and +0x358).
+const GLOVE_MTX: [u32; 2] = [0x328, 0x358];
+/// The game's units to a metre (Mario is about 160 tall).
+const UNITS_PER_METRE: f32 = 100.0;
+
+/// The game's frames a second: a turn's rate a second over this is its turn a frame.
+const GAME_RATE: f32 = 60.0;
+
+/// The way the player's body faces, in the world (`None`: from the game's camera, next time).
+static FACING: Mutex<Option<Vec3>> = Mutex::new(None);
+/// His body is hidden now.
+static BODY_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// The shapes full dive hid (only those the game showed), to show again.
+static HIDDEN_SHAPES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Mario's actor, his eyes and the way his body faces (forward, up) this frame, while the
+/// player's hands hold his gloves.
+static GLOVE_BODY: Mutex<Option<(u32, Vec3, Vec3, Vec3)>> = Mutex::new(None);
+/// The field of view full dive gives the camera's projection, as wide as the headset sees
+/// (`None`: the game's own).
+static DIVE_FOVY: Mutex<Option<f32>> = Mutex::new(None);
+
+type Vec3 = [f32; 3];
+
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(a: Vec3, k: f32) -> Vec3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+
+fn dot(a: Vec3, b: Vec3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn unit(a: Vec3) -> Option<Vec3> {
+    let length = dot(a, a).sqrt();
+    (length.is_finite() && length > 1e-4).then(|| scale(a, 1.0 / length))
+}
+
+/// The view from `eye`, looking along `forward` with `up` up (both of length 1, at right angles),
+/// turned further by `head` (a quaternion x, y, z, w in that body's own space: x to the right, y
+/// up, -z ahead): the view and its inverse, 3×4 by rows.
+fn view_at(eye: Vec3, forward: Vec3, up: Vec3, head: Option<[f32; 4]>) -> ([f32; 12], [f32; 12]) {
+    // (The camera's x is to the right, its y up, and it looks down its -z.)
+    let body = [cross(forward, up), up, scale(forward, -1.0)];
+    let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| {
+        let a = head.map_or(axis, |q| rotate(q, axis));
+        [0, 1, 2].map(|k| body[0][k] * a[0] + body[1][k] * a[1] + body[2][k] * a[2])
+    });
+    let view = [x[0], x[1], x[2], -dot(x, eye), y[0], y[1], y[2], -dot(y, eye), z[0], z[1], z[2], -dot(z, eye)];
+    let inverse = [x[0], y[0], z[0], eye[0], x[1], y[1], z[1], eye[1], x[2], y[2], z[2], eye[2]];
+    (view, inverse)
+}
+
+/// `v` turned by the quaternion `q` (x, y, z, w).
+fn rotate(q: [f32; 4], v: Vec3) -> Vec3 {
+    let u = [q[0], q[1], q[2]];
+    let t = scale(cross(u, v), 2.0);
+    let ut = cross(u, t);
+    [v[0] + q[3] * t[0] + ut[0], v[1] + q[3] * t[1] + ut[1], v[2] + q[3] * t[2] + ut[2]]
+}
+
+/// The camera's field of view, up and down in degrees, that makes the game's 16:9 picture as wide
+/// as the headset sees (`across`: the tangent of half its width).
+fn fovy_for(across: f32) -> f32 {
+    2.0 * (across * 9.0 / 16.0).atan().to_degrees()
+}
+
+/// Whether the game's camera is turned by the head now (see [`head_used`]).
+static HEAD_TURNS: AtomicBool = AtomicBool::new(false);
+
+/// The game's camera is turned by the head now (`head`), or not: kept with the frames the game
+/// finishes, for the headset (see `sb4_gx::frame::set_vr_head`).
+fn head_used(head: Option<[f32; 4]>) {
+    HEAD_TURNS.store(head.is_some(), Ordering::Relaxed);
+    sb4_hw::set_vr_head(head);
+}
+
+/// The game's camera turns with the player's head now (full dive, outside cutscenes): the game's
+/// culling holds but at the edges.
+pub fn head_turns_camera() -> bool {
+    HEAD_TURNS.load(Ordering::Relaxed)
+}
+
+/// `CameraContext::updateProjectionMtx`: in full dive, the projection made with the field of view
+/// as wide as the headset sees (the game's own is put back after: its camera sets one each
+/// frame, after full dive's view, so asking it for a wider one did not last).
+#[unsafe(no_mangle)]
+pub fn hle_projection(c: &mut Cpu) {
+    let context = c.r[3];
+    let wide = *DIVE_FOVY.lock().unwrap();
+    match wide.filter(|_| sb4_runtime::Mem::is_ram(context, CONTEXT_FOVY + 4)) {
+        Some(fovy) => {
+            let own = c.mem.rf32(context + CONTEXT_FOVY);
+            c.mem.wf32(context + CONTEXT_FOVY, fovy);
+            orig_fn_801118a0(c);
+            c.mem.wf32(context + CONTEXT_FOVY, own);
+        }
+        None => orig_fn_801118a0(c),
+    }
+}
+
+/// `v` turned about `up` by `angle` radians (left positive), both of length 1 and at right angles.
+fn turned(v: Vec3, up: Vec3, angle: f32) -> Vec3 {
+    let (s, c) = angle.sin_cos();
+    let side = cross(up, v);
+    [v[0] * c + side[0] * s, v[1] * c + side[1] * s, v[2] * c + side[2] * s]
+}
+
+/// Puts `name` on the stack at `at`, for a call.
+fn put_name(c: &mut Cpu, at: u32, name: &[u8]) {
+    for (i, &b) in name.iter().enumerate() {
+        c.mem.w8(at + i as u32, b);
+    }
+}
+
+/// Whether Mario's model has a joint of that name (at `at`). (`MR::getJointMtx` and
+/// `MR::hideJoint` take one that is not there as the joint after the last.)
+fn has_joint(c: &mut Cpu, mario: u32, at: u32) -> bool {
+    call(c, fn_8002d610, mario, at) & 0xFFFF != 0xFFFF
+}
+
+/// Shows Mario's body again (once, when it was hidden), or hides it (each frame: his model may
+/// have changed, as it does with a power-up).
+fn body_shown(c: &mut Cpu, shown: bool) {
+    let ram = sb4_runtime::Mem::is_ram;
+    if shown {
+        if BODY_HIDDEN.swap(false, Ordering::Relaxed) {
+            for shape in HIDDEN_SHAPES.lock().unwrap().drain(..) {
+                c.mem.w32(shape + SHAPE_FLAGS, c.mem.r32(shape + SHAPE_FLAGS) & !SHAPE_HIDDEN);
+            }
+        }
+        return;
+    }
+    BODY_HIDDEN.store(true, Ordering::Relaxed);
+    let mario = call(c, fn_803b7310, 0, 0);
+    if !ram(mario, MODELS + 4) {
+        return;
+    }
+    let table = c.mem.r32(mario + MODELS);
+    let mut models: Vec<u32> = if ram(table, 0x30) { BODY_MODELS.iter().map(|&slot| c.mem.r32(table + slot)).collect() } else { Vec::new() };
+    let cap = c.mem.r32(mario + CLOUD_CAP);
+    if ram(cap, 0x80) {
+        models.push(call(c, fn_80042c70, cap, 0));
+    }
+    let mut hidden = HIDDEN_SHAPES.lock().unwrap();
+    for model in models {
+        hide_shapes(c, model, &mut hidden);
+    }
+}
+
+/// Hides each shape of `model` (a `J3DModel`) that is shown, noting it in `hidden`.
+fn hide_shapes(c: &mut Cpu, model: u32, hidden: &mut Vec<u32>) {
+    let ram = sb4_runtime::Mem::is_ram;
+    let data = if ram(model, 8) { c.mem.r32(model + MODEL_DATA) } else { 0 };
+    if !ram(data, JOINT_COUNT + 2) {
+        return;
+    }
+    let (joints, count) = (c.mem.r32(data + JOINTS), u32::from(c.mem.r16(data + JOINT_COUNT)));
+    if count == 0 || count > 512 || !ram(joints, count * 4) {
+        return;
+    }
+    for k in 0..count {
+        let joint = c.mem.r32(joints + 4 * k);
+        let mut material = if ram(joint, JOINT_MATERIAL + 4) { c.mem.r32(joint + JOINT_MATERIAL) } else { 0 };
+        for _ in 0..256 {
+            if !ram(material, MATERIAL_SHAPE + 4) {
+                break;
+            }
+            let shape = c.mem.r32(material + MATERIAL_SHAPE);
+            if ram(shape, SHAPE_FLAGS + 4) {
+                let flags = c.mem.r32(shape + SHAPE_FLAGS);
+                if flags & SHAPE_HIDDEN == 0 {
+                    c.mem.w32(shape + SHAPE_FLAGS, flags | SHAPE_HIDDEN);
+                    hidden.push(shape);
+                }
+            }
+            material = c.mem.r32(material + MATERIAL_NEXT);
+        }
+    }
+}
+
+/// Mario's face model, an actor of its own with a joint for each expression.
+const FACE_MODEL: u32 = 0xF38;
+
+/// `MarioActor::updateFace`: the game's own, which shows his face model each frame, then the model
+/// hidden again while his head is.
+#[unsafe(no_mangle)]
+pub fn hle_mario_face(c: &mut Cpu) {
+    let mario = c.r[3];
+    orig_fn_803c8f30(c);
+    if BODY_HIDDEN.load(Ordering::Relaxed) {
+        let face = c.mem.r32(mario + FACE_MODEL);
+        if sb4_runtime::Mem::is_ram(face, 0x80) {
+            call(c, fn_80034350, face, 0);
+        }
+    }
+}
+
+/// Where Mario's eyes are in the world: from his eye joint (see [`EYE_RAISE`]), or a head's
+/// height over his feet.
+fn eyes(c: &mut Cpu, name_at: u32, feet: Vec3, up: Vec3, forward: Vec3) -> Vec3 {
+    let mario = call(c, fn_803b7310, 0, 0);
+    put_name(c, name_at, EYE_JOINT);
+    if mario != 0 && has_joint(c, mario, name_at) {
+        let m = call(c, fn_8002d530, mario, name_at);
+        if sb4_runtime::Mem::is_ram(m, 48) {
+            let at = [c.mem.rf32(m + 12), c.mem.rf32(m + 28), c.mem.rf32(m + 44)];
+            if at.iter().all(|v| v.is_finite()) {
+                let (raise, ahead) = eye_offset();
+                return [0, 1, 2].map(|k| at[k] + up[k] * raise + forward[k] * ahead);
+            }
+        }
+    }
+    [feet[0] + up[0] * EYE_HEIGHT, feet[1] + up[1] * EYE_HEIGHT, feet[2] + up[2] * EYE_HEIGHT]
+}
+
+/// The scene's stage (`MR::getCurrentStageName` reads it so, with no check for none yet): the
+/// scene's holder at r13 -25980, its stage at +0x24, the stage's name at +0x40.
+const SCENE_HOLDER: u32 = 25980;
+const SCENE_STAGE: u32 = 0x24;
+const STAGE_NAME: u32 = 0x40;
+
+/// The main loop's frames, and the last of them in which a galaxy's star was being picked (see
+/// [`hle_scenario_select`]).
+static LOOP_FRAMES: AtomicU64 = AtomicU64::new(0);
+static PICKING_AT: AtomicU64 = AtomicU64::new(0);
+/// The star picked in a scene updated this many main loop frames ago still counts.
+const PICKING_FRAMES: u64 = 2;
+
+/// `ScenarioSelectScene::update`: the game's own, then whether a star is being picked in it,
+/// noted for [`see_world_map`].
+#[unsafe(no_mangle)]
+pub fn hle_scenario_select(c: &mut Cpu) {
+    let scene = c.r[3];
+    orig_fn_80456dc0(c);
+    if call(c, fn_804570a0, scene, 0) & 0xFF != 0 {
+        PICKING_AT.store(LOOP_FRAMES.load(Ordering::Relaxed).max(1), Ordering::Relaxed);
+    }
+}
+
+/// Tells VR whether the game is on a world map now (`WorldMap01Galaxy` to `WorldMap08Galaxy`, as
+/// `MR::isStageWorldMap` asks) or picking a galaxy's star: immersive and full dive show those in
+/// the theater, from Starship Mario's helm. Each main loop frame.
+pub(crate) fn see_world_map(c: &Cpu) {
+    let frame = LOOP_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let at = PICKING_AT.load(Ordering::Relaxed);
+    let picking = at != 0 && frame.saturating_sub(at) <= PICKING_FRAMES;
+    let ram = sb4_runtime::Mem::is_ram;
+    let holder = c.mem.r32(c.r[13].wrapping_sub(SCENE_HOLDER));
+    let stage = if ram(holder, SCENE_STAGE + 4) { c.mem.r32(holder + SCENE_STAGE) } else { 0 };
+    let on = ram(stage, STAGE_NAME + 16) && {
+        let name: Vec<u8> = (0..16).map(|i| c.mem.r8(stage + STAGE_NAME + i)).collect();
+        name.starts_with(b"WorldMap0") && (b'1'..=b'8').contains(&name[9]) && &name[10..16] == b"Galaxy"
+    };
+    sb4_input::set_vr_world_map(on || picking);
+}
+
+/// `MR::setCameraViewMtx`: the game's own, then the view put at Mario's eyes (see the module's
+/// comment).
+#[unsafe(no_mangle)]
+pub fn hle_camera_view(c: &mut Cpu) {
+    orig_fn_8001ce60(c);
+    let on = sb4_input::vr_view() == sb4_input::VR_FULL_DIVE;
+    if !on && !BODY_HIDDEN.load(Ordering::Relaxed) && DIVE_FOVY.lock().unwrap().is_none() {
+        *FACING.lock().unwrap() = None;
+        head_used(None);
+        return;
+    }
+    let saved = c.r[1];
+    // Calls below put their arguments on the stack under the caller's frame.
+    c.r[1] -= 128;
+    let slot = c.r[1] + 16;
+    let name_at = c.r[1] + 64;
+    if on {
+        dive(c, slot, name_at);
+    } else {
+        // Left for another view: the game's camera as it was, and his body shown again.
+        head_used(None);
+        *DIVE_FOVY.lock().unwrap() = None;
+        *FACING.lock().unwrap() = None;
+        *GLOVE_BODY.lock().unwrap() = None;
+        if mario_is_there(c) {
+            body_shown(c, true);
+        }
+    }
+    c.r[1] = saved;
+}
+
+fn dive(c: &mut Cpu, slot: u32, name_at: u32) {
+    let filmed = !mario_is_there(c) || call(c, fn_8001d390, 0, 0) & 0xFF != 0 || call(c, fn_80020b80, 0, 0) & 0xFF != 0;
+    if filmed {
+        head_used(None);
+        *DIVE_FOVY.lock().unwrap() = None;
+        *GLOVE_BODY.lock().unwrap() = None;
+        if mario_is_there(c) {
+            body_shown(c, true);
+        }
+        *FACING.lock().unwrap() = None;
+        return;
+    }
+    let holder = call(c, fn_8045a970, 0, 0);
+    let context = call(c, fn_80459a00, holder, CAMERA_CONTEXT);
+    if !sb4_runtime::Mem::is_ram(context, INVERSE_VIEW + 48) {
+        return;
+    }
+    let read3 = |c: &Cpu, at: u32| [c.mem.rf32(at), c.mem.rf32(at + 4), c.mem.rf32(at + 8)];
+    let at = call(c, fn_8004f0f0, 0, 0);
+    let feet = read3(c, at);
+    call(c, fn_8004f3d0, slot, 0);
+    let Some(up) = unit(read3(c, slot)) else { return };
+    // The way the body faces, laid flat on Mario's ground: first the way the game's camera looks
+    // (its -z, from the inverse view's third column), then turned by the right stick.
+    let inverse = context + INVERSE_VIEW;
+    let looks = [-c.mem.rf32(inverse + 8), -c.mem.rf32(inverse + 24), -c.mem.rf32(inverse + 40)];
+    let mut facing = FACING.lock().unwrap();
+    let flat = |v: Vec3| unit(sub(v, scale(up, dot(v, up))));
+    let Some(forward) = facing.and_then(flat).or_else(|| flat(looks)) else { return };
+    let forward = turned(forward, up, -(sb4_input::vr_turning() / GAME_RATE + sb4_input::vr_snapped()));
+    *facing = Some(forward);
+    drop(facing);
+    let eye = eyes(c, name_at, feet, up, forward);
+    // The camera turned as the head is, and seeing as wide as the headset: the game's own culling
+    // and the interface's panel then go with where the player looks.
+    let head = sb4_input::vr_head();
+    let (view, inverse_view) = view_at(eye, forward, up, head.map(|(q, _)| q));
+    match head {
+        Some((q, across)) => {
+            *DIVE_FOVY.lock().unwrap() = Some(fovy_for(across));
+            head_used(Some(q));
+        }
+        None => {
+            *DIVE_FOVY.lock().unwrap() = None;
+            head_used(None);
+        }
+    }
+    for (k, (v, i)) in view.iter().zip(&inverse_view).enumerate() {
+        c.mem.wf32(context + VIEW + 4 * k as u32, *v);
+        c.mem.wf32(context + INVERSE_VIEW + 4 * k as u32, *i);
+    }
+    body_shown(c, false);
+    *GLOVE_BODY.lock().unwrap() = Some((call(c, fn_803b7310, 0, 0), eye, forward, up));
+}
+
+/// A glove's turn from the hand's grip, about x, then y, then z, in degrees (the same for both
+/// hands), as fitted in a headset: the glove lies in the hand as the hand holds the controller.
+const GLOVE_TURN: [f32; 3] = [135.0, -90.0, -45.0];
+
+fn glove_turn() -> [f32; 4] {
+    let [x, y, z] = GLOVE_TURN;
+    euler(x, y, z)
+}
+
+/// The turn by `x`, then `y`, then `z` degrees about those axes, as a quaternion.
+fn euler(x: f32, y: f32, z: f32) -> [f32; 4] {
+    let about = |axis: usize, deg: f32| {
+        let (s, c) = (deg.to_radians() / 2.0).sin_cos();
+        let mut q = [0.0, 0.0, 0.0, c];
+        q[axis] = s;
+        q
+    };
+    quat_mul(about(2, z), quat_mul(about(1, y), about(0, x)))
+}
+
+/// `a` then `b` (the quaternions x, y, z, w multiplied: `a b`).
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// The matrix (3×4 by rows) that puts a glove on a hand (`at` from the head and its grip's turn
+/// `grip`, in the seat's space) for Mario's eyes and body, at the size `size` the game had it.
+fn glove_matrix(hand: HandAt, eye: Vec3, forward: Vec3, up: Vec3, size: f32) -> [f32; 12] {
+    let (at, grip) = hand;
+    let right = cross(forward, up);
+    let body = |v: Vec3| [0, 1, 2].map(|k| right[k] * v[0] + up[k] * v[1] - forward[k] * v[2]);
+    let place = body(at);
+    let origin = [0, 1, 2].map(|k| eye[k] + place[k] * UNITS_PER_METRE);
+    let glove = quat_mul(grip, glove_turn());
+    let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|a| scale(body(rotate(glove, a)), size));
+    [x[0], y[0], z[0], origin[0], x[1], y[1], z[1], origin[1], x[2], y[2], z[2], origin[2]]
+}
+
+type HandAt = sb4_input::VrHand;
+
+/// `ModelHolder::updateMtx`: Mario's gloves, while full dive hides his body, go where the player's
+/// hands are, turned as they are; everything else as the game has it.
+#[unsafe(no_mangle)]
+pub fn hle_glove_mtx(c: &mut Cpu) {
+    let mtx = c.r[4];
+    if let Some((mario, eye, forward, up)) = *GLOVE_BODY.lock().unwrap()
+        && let Some(side) = GLOVE_MTX.iter().position(|&at| mario.wrapping_add(at) == mtx)
+        && let Some(hand) = sb4_input::vr_hands()[side]
+        && sb4_runtime::Mem::is_ram(mtx, 48)
+    {
+        let size = [0, 16, 32].map(|k| c.mem.rf32(mtx + k)).iter().map(|v| v * v).sum::<f32>().sqrt();
+        let size = if size.is_finite() && size > 1e-3 { size } else { 1.0 };
+        let m = glove_matrix(hand, eye, forward, up, size);
+        for (k, v) in m.iter().enumerate() {
+            c.mem.wf32(mtx + 4 * k as u32, *v);
+        }
+    }
+    orig_fn_804094f0(c);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_left_is_anticlockwise_seen_from_above() {
+        let left = turned([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_2);
+        assert!((left[0] + 1.0).abs() < 1e-5 && left[2].abs() < 1e-5, "{left:?}");
+    }
+
+    #[test]
+    fn the_view_and_its_inverse_undo_each_other() {
+        let (eye, forward, up) = ([100.0, 50.0, -20.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        let (v, i) = view_at(eye, forward, up, None);
+        let apply = |m: &[f32; 12], p: Vec3| [0, 1, 2].map(|r| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]);
+        // The eye is at the view's origin; what is ahead of it is down its -z.
+        let at_eye = apply(&v, eye);
+        assert!(at_eye.iter().all(|a| a.abs() < 1e-4), "{at_eye:?}");
+        let ahead = apply(&v, [100.0, 50.0, -320.0]);
+        assert!((ahead[2] + 300.0).abs() < 1e-3 && ahead[0].abs() < 1e-3, "{ahead:?}");
+        // Mario's up, sideways gravity and all: the view's y.
+        let (v, i2) = view_at([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], None);
+        let above = apply(&v, [5.0, 0.0, 0.0]);
+        assert!((above[1] - 5.0).abs() < 1e-4, "{above:?}");
+        for p in [[1.0, 2.0, 3.0], [-40.0, 7.0, 12.0]] {
+            for (m, n) in [(&v, &i2), (&view_at(eye, forward, up, None).0, &i)] {
+                let back = apply(n, apply(m, p));
+                assert!(back.iter().zip(p).all(|(a, b)| (a - b).abs() < 1e-3), "{back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_head_turns_the_camera_from_the_body() {
+        let (eye, forward, up) = ([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        let apply = |m: &[f32; 12], p: Vec3| [0, 1, 2].map(|r| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]);
+        let half = std::f32::consts::FRAC_PI_4;
+        // Turned 90° left about the head's up: what is to the body's left is straight ahead.
+        let left = [0.0, half.sin(), 0.0, half.cos()];
+        let (v, _) = view_at(eye, forward, up, Some(left));
+        let seen = apply(&v, [-10.0, 0.0, 0.0]);
+        assert!((seen[2] + 10.0).abs() < 1e-4 && seen[0].abs() < 1e-4, "{seen:?}");
+        // Looking 90° up: what is above is straight ahead.
+        let raised = [half.sin(), 0.0, 0.0, half.cos()];
+        let (v, _) = view_at(eye, forward, up, Some(raised));
+        let seen = apply(&v, [0.0, 10.0, 0.0]);
+        assert!((seen[2] + 10.0).abs() < 1e-4 && seen[1].abs() < 1e-4, "{seen:?}");
+        assert!((fovy_for(1.0) - 2.0 * (9.0f32 / 16.0).atan().to_degrees()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_glove_is_put_where_the_hand_is_at_the_game_s_size() {
+        let (forward, up) = ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        let eye = [10.0, 150.0, 20.0];
+        let m = glove_matrix(([0.25, -0.5, -0.5], [0.0, 0.0, 0.0, 1.0]), eye, forward, up, 2.0);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(m[3], 35.0) && near(m[7], 100.0) && near(m[11], -30.0), "{m:?}");
+        for column in 0..3 {
+            let length = [0, 4, 8].map(|row| m[row + column]).iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!(near(length, 2.0), "{m:?}");
+        }
+    }
+}

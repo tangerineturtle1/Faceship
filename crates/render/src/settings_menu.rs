@@ -554,11 +554,11 @@ impl SettingsMenu {
         let tabs = self.tabs();
         let screen = &mut self.screen;
         if self.running.vr_page {
-            // In a headset: on the VR page's place (VR mode itself only changes at the next
+            // In a headset: on the VR page's view (VR mode itself only changes at the next
             // start).
             screen.tab = Tab::Vr;
             screen.focus = Focus::Panel;
-            screen.row = 1;
+            screen.row = 2;
         } else {
             // On the menu of pages, at the page last open.
             if !tabs.contains(&screen.tab) {
@@ -1006,7 +1006,7 @@ mod tests {
     use sb4_look::ui::Silent;
     use sb4_settings::{Action, Key, PadButton, ScreenCurve, VR_SCREEN_WIDTH};
     #[cfg(not(target_os = "macos"))]
-    use sb4_settings::{VrSettings, VrTheme};
+    use sb4_settings::{VrSettings, VrView};
 
     const SHAPE: Shape = Shape { aspect: 16.0 / 9.0, pixels_per_point: 1.5 };
 
@@ -1622,21 +1622,19 @@ mod tests {
     // A headset is never used on macOS, which has no VR runtime.
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn in_a_headset_it_opens_on_the_vr_pages_place_and_changes_it_at_once() {
-        let mut menu = menu(true, "place");
+    fn in_a_headset_it_opens_on_the_vr_pages_view_and_changes_it_at_once() {
+        let mut menu = menu(true, "view");
         let current = Settings::default();
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         assert!(menu.is_open());
-        // After Resume and the five other pages.
-        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row, menu.screen.cursor), (Tab::Vr, Focus::Panel, 1, 6));
-        // The room a new settings file starts with is the list's last: left is the one before.
-        assert_eq!(VrTheme::ALL.last(), Some(&current.vr.theme));
-        let update = press(&mut menu, LEFT, &mut at, &current);
+        // After Resume and the five other pages; under VR mode and VR server.
+        assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row, menu.screen.cursor), (Tab::Vr, Focus::Panel, 2, 6));
+        assert_eq!(current.vr.view, VrView::Theater);
+        let update = press(&mut menu, RIGHT, &mut at, &current);
         let changed = changes(&update);
         assert_eq!(changed.len(), 1, "{:?}", update.effects);
-        let themes = VrTheme::ALL;
-        assert_eq!(changed[0].1.vr.theme, themes[themes.len() - 2]);
+        assert_eq!(changed[0].1.vr.view, VrView::Immersive);
         assert!(menu.screen.saved_at.is_some(), "saved, and the window says so");
     }
 
@@ -1649,7 +1647,8 @@ mod tests {
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         press(&mut menu, DOWN, &mut at, &current);
-        assert_eq!(menu.screen.row, 2);
+        press(&mut menu, DOWN, &mut at, &current);
+        assert_eq!(menu.screen.row, 4);
         press(&mut menu, RIGHT, &mut at, &current);
         assert!((menu.settings.vr.screen_width - 4.25).abs() < 1e-4, "{}", menu.settings.vr.screen_width);
         for _ in 0..60 {
@@ -1667,16 +1666,16 @@ mod tests {
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         menu.update(DOWN, at, &world(&current));
-        assert_eq!(menu.screen.row, 2);
+        assert_eq!(menu.screen.row, 3);
         at += Duration::from_millis(200);
         menu.update(DOWN, at, &world(&current));
-        assert_eq!(menu.screen.row, 2, "not yet");
+        assert_eq!(menu.screen.row, 3, "not yet");
         at += Duration::from_millis(250);
         menu.update(DOWN, at, &world(&current));
-        assert_eq!(menu.screen.row, 3);
+        assert_eq!(menu.screen.row, 4);
         at += Duration::from_millis(120);
         menu.update(DOWN, at, &world(&current));
-        assert_eq!(menu.screen.row, 4);
+        assert_eq!(menu.screen.row, 5);
     }
 
     #[test]
@@ -2006,8 +2005,8 @@ mod tests {
         let current = Settings { vr: vr.clone(), ..Default::default() };
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
-        // Position (row 5): A recenters.
-        for _ in 0..4 {
+        // Position (row 8, under the Curve slider and its presets): A recenters.
+        for _ in 0..6 {
             press(&mut menu, DOWN, &mut at, &current);
         }
         let update = press(&mut menu, ACCEPT, &mut at, &current);
@@ -2381,7 +2380,7 @@ mod tests {
                 reset(&mut menu);
                 menu.settings.vr.screen_width = VR_SCREEN_WIDTH.1;
                 menu.settings.vr.screen_distance = VR_SCREEN_DISTANCE.0;
-                menu.settings.vr.curve = ScreenCurve::AroundYou;
+                menu.settings.vr.set_curve(ScreenCurve::AroundYou);
                 menu.start_on(Tab::Vr);
                 for aspect in ASPECTS {
                     found.extend(watched(&mut menu, aspect, &format!("{name}, widest screen"), &mut seen));
