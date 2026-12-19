@@ -189,6 +189,8 @@ pub struct Room {
     commands: Vec<u8>,
     /// The room's textures whose mip levels are painted (see [`with_small_levels`]).
     painted: HashSet<u64>,
+    /// Starship Mario is seen from its helm (see [`HELM_SEAT`]), not its deck's seat.
+    helm: bool,
 }
 
 impl Room {
@@ -225,6 +227,7 @@ impl Room {
             started: Instant::now(),
             commands: Vec::new(),
             painted: HashSet::new(),
+            helm: false,
         };
         room.load(theme);
         room
@@ -233,6 +236,11 @@ impl Room {
     /// Whether a theme has been read and is shown.
     pub fn ready(&self) -> bool {
         self.placed.is_some()
+    }
+
+    /// Starship Mario seen from its helm (`true`) or its deck's seat, from now on.
+    pub fn set_helm(&mut self, helm: bool) {
+        self.helm = helm;
     }
 
     /// Shows `theme` from now on (once it has been read; the room before stays until then).
@@ -321,7 +329,8 @@ impl Room {
             pose_normals(placed, &posed, self.mem);
             self.posed = Some(posed);
         }
-        let picture = picture_posed(self.placed.as_ref().zip(self.posed.as_ref()), view, units, frame_no);
+        let seat = self.placed.as_ref().filter(|p| self.helm && p.scene.theme == VrTheme::Starship).map(|_| (HELM_SEAT, HELM_YAW));
+        let picture = picture_posed(self.placed.as_ref().zip(self.posed.as_ref()), view, units, frame_no, seat);
         self.commands.clear();
         self.commands.extend_from_slice(&picture.bytes);
         let mut markers = Vec::new();
@@ -363,13 +372,14 @@ fn pose_normals(placed: &Placed, posed: &Posed, mem: Mem) {
 #[cfg(test)]
 fn picture(placed: Option<&Placed>, view: &sb4_xr::View, units: (u32, u32), frame_no: f64) -> feed::Commands {
     let posed = placed.map(|placed| Posed::of(placed, frame_no));
-    picture_posed(placed.zip(posed.as_ref()), view, units, frame_no)
+    picture_posed(placed.zip(posed.as_ref()), view, units, frame_no, None)
 }
 
-/// [`picture`], with the scene's models as [`Posed`] at `frame_no`.
-fn picture_posed(placed: Option<(&Placed, &Posed)>, view: &sb4_xr::View, units: (u32, u32), frame_no: f64) -> feed::Commands {
+/// [`picture`], with the scene's models as [`Posed`] at `frame_no`, from `seat` (a place and turn
+/// in place of the scene's own).
+fn picture_posed(placed: Option<(&Placed, &Posed)>, view: &sb4_xr::View, units: (u32, u32), frame_no: f64, seat: Option<([f32; 3], f32)>) -> feed::Commands {
     let (eye_in_room, scale) = match placed.map(|(placed, _)| placed) {
-        Some(p) => (eye_in_room(&p.scene, view), p.scene.scale),
+        Some(p) => (eye_in_room(&p.scene, view, seat), p.scene.scale),
         None => (eye_in_room_default(view), 100.0),
     };
     let fov = view.fov;
@@ -563,8 +573,9 @@ fn namespace(frame: &mut Frame) {
 
 /// Where the eye is in the room, in game units, looking down its -Z: the seat's place and
 /// turn, then the eye's place in the seat's space (metres, scaled) and its turn.
-fn eye_in_room(scene: &Scene, view: &sb4_xr::View) -> Mtx {
-    let seat = math::mul(&math::translation(scene.seat), &math::rotation_y(scene.yaw));
+fn eye_in_room(scene: &Scene, view: &sb4_xr::View, seat: Option<([f32; 3], f32)>) -> Mtx {
+    let (at, yaw) = seat.unwrap_or((scene.seat, scene.yaw));
+    let seat = math::mul(&math::translation(at), &math::rotation_y(yaw));
     math::mul(&seat, &eye_in_seat(view, scene.scale))
 }
 
@@ -632,6 +643,12 @@ const SHIP_SCALE: f32 = 100.0;
 const SHIP_DECK: f32 = 2_120.0;
 const SHIP_SEAT: [f32; 3] = [100.0, SHIP_DECK + 160.0, 700.0];
 const SHIP_YAW: f32 = std::f32::consts::FRAC_PI_2;
+
+/// Starship Mario's helm, where the player stands while a galaxy and its star are picked: on the
+/// yellow world map panel right behind the wheel (its rim spans 1538 to 1746 down the ship, the
+/// panel from 1139), facing it and the stern, the screen over the panel's far end.
+const HELM_SEAT: [f32; 3] = [0.0, SHIP_DECK + 160.0, 1430.0];
+const HELM_YAW: f32 = std::f32::consts::PI;
 
 /// Reads a theme's models and where they go.
 fn read_scene(files: &Path, theme: VrTheme) -> Result<Scene, String> {
@@ -1503,7 +1520,7 @@ mod tests {
         let expected = |frame: f64| {
             let carrier = &scene.loaded[scene.pieces[luma].loaded];
             let joints = carrier.model.world_matrices(&pose_of(carrier, frame));
-            let eye = math::inverse(&eye_in_room(scene, &straight_ahead())).unwrap();
+            let eye = math::inverse(&eye_in_room(scene, &straight_ahead(), None)).unwrap();
             math::mul(&eye, &math::mul(&scene.pieces[luma].world, &joints[joint as usize]))
         };
         for frame in [0.0, 20.0, 42.0] {

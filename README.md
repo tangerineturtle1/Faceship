@@ -410,9 +410,11 @@ What is different from Windows:
 - **Sound.** The game and the launcher play on the device chosen in the settings, or follow the
   desktop's default device. The console's surround goes to rear speakers where the device has
   them.
-- **VR.** OpenXR runtimes are found the Linux way: the file `XR_RUNTIME_JSON` names, else
+- **VR.** The VR server that runs is used: WiVRn, Monado or SteamVR (ALVR through it), a
+  Flatpak's too, by its own runtime. Then the runtime the system names as active:
   `active_runtime.x86_64.json` or `active_runtime.json` in `~/.config/openxr/1/`, then in
-  `/etc/xdg/openxr/1/`. For example, Monado or SteamVR. It has not been tried with a headset.
+  `/etc/xdg/openxr/1/`. The VR page's VR server row puts one first; `XR_RUNTIME_JSON` names one
+  alone. It has not been tried with a headset.
 
 ## Playing
 

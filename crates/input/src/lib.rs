@@ -1318,6 +1318,143 @@ pub fn vr(hands: Option<(Remote, VrPad)>) {
     with_host(|h| h.hands(hands));
 }
 
+/// VR's full dive: how fast the player turns, -1 (left) to 1 (right), from the headset's
+/// controllers; read by the game's camera (an `f32`'s bits).
+static VR_TURN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static VR_SNAPS: std::sync::Mutex<f32> = std::sync::Mutex::new(0.0);
+static VR_VIEW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(VR_THEATER);
+
+/// The VR view in effect (see [`vr_view`]): none or the theater, immersive, full dive.
+pub const VR_THEATER: u8 = 0;
+pub const VR_IMMERSIVE: u8 = 1;
+pub const VR_FULL_DIVE: u8 = 2;
+
+/// VR's full dive: the smooth turn the controllers ask for now, in radians a second, right
+/// positive (see [`vr_turning`]).
+pub fn vr_turn(rate: f32) {
+    VR_TURN.store(if rate.is_finite() { rate } else { 0.0 }.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// VR's full dive: how fast the player turns now, in radians a second, right positive.
+pub fn vr_turning() -> f32 {
+    f32::from_bits(VR_TURN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// VR's full dive: a snap turn by `angle` radians, right positive (see [`vr_snapped`]).
+pub fn vr_snap(angle: f32) {
+    *VR_SNAPS.lock().unwrap() += angle;
+}
+
+/// VR's full dive: the snap turns asked for since last asked, in radians, right positive.
+pub fn vr_snapped() -> f32 {
+    std::mem::take(&mut *VR_SNAPS.lock().unwrap())
+}
+
+/// The VR view now in effect, as the game is shown in the headset ([`VR_THEATER`] without one).
+pub fn set_vr_view(view: u8) {
+    VR_VIEW.store(view, std::sync::atomic::Ordering::Relaxed);
+}
+
+static VR_HEAD: std::sync::Mutex<Option<([f32; 4], f32)>> = std::sync::Mutex::new(None);
+
+/// VR: the head's turn now, as a quaternion (x, y, z, w) in the seat's space (-z ahead, y up),
+/// and how wide the headset sees across from straight ahead (the tangent of the wider side's
+/// half angle, both eyes together); `None` without a headset. Full dive turns the game's camera
+/// by it, and widens its view to it.
+pub fn set_vr_head(head: Option<([f32; 4], f32)>) {
+    *VR_HEAD.lock().unwrap() = head;
+}
+
+/// VR: the head's turn and the headset's width now (see [`set_vr_head`]).
+pub fn vr_head() -> Option<([f32; 4], f32)> {
+    *VR_HEAD.lock().unwrap()
+}
+
+/// One hand held in VR: where it is from the head, in metres, and its turn as a quaternion (x, y,
+/// z, w), both in the seat's space (see [`set_vr_head`]).
+pub type VrHand = ([f32; 3], [f32; 4]);
+
+static VR_HANDS: std::sync::Mutex<[Option<VrHand>; 2]> = std::sync::Mutex::new([None, None]);
+
+/// VR: the left and right hands now (each `None` while it is not seen). Full dive puts Mario's
+/// gloves on them.
+pub fn set_vr_hands(hands: [Option<VrHand>; 2]) {
+    *VR_HANDS.lock().unwrap() = hands;
+}
+
+/// VR: the left and right hands now (see [`set_vr_hands`]).
+pub fn vr_hands() -> [Option<VrHand>; 2] {
+    *VR_HANDS.lock().unwrap()
+}
+
+static VR_WORLD_MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The game is on a world map now (where a galaxy is picked): immersive and full dive show it in
+/// the theater, from Starship Mario's helm.
+pub fn set_vr_world_map(on: bool) {
+    VR_WORLD_MAP.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The game is on a world map now (see [`set_vr_world_map`]).
+pub fn vr_world_map() -> bool {
+    VR_WORLD_MAP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static VR_THIRD_PERSON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// VR's full dive: the window shows the game's own camera (third person) rather than what the
+/// headset sees (`sb4_settings::VrSettings::two_players`).
+pub fn set_vr_third_person(on: bool) {
+    VR_THIRD_PERSON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The window shows the game's own camera in full dive (see [`set_vr_third_person`]).
+pub fn vr_third_person() -> bool {
+    VR_THIRD_PERSON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static VR_AIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The game's pointer aims at the world now (play, pull stars, star bits), not at a menu: VR's
+/// views all round point the right hand in 3D then.
+pub fn set_vr_aiming(on: bool) {
+    VR_AIMING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The game's pointer aims at the world now (see [`set_vr_aiming`]).
+pub fn vr_aiming() -> bool {
+    VR_AIMING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static VR_AIM: std::sync::Mutex<(Option<([f32; 3], [f32; 3])>, Option<f32>)> = std::sync::Mutex::new((None, None));
+
+/// VR, aiming at the world: the right hand's ray in the game's camera's space (where, in the
+/// game's units, and which way, of length 1); `None` while it does not aim. The game finds where
+/// it meets its world (see [`set_vr_aim_reach`]).
+pub fn set_vr_aim(aim: Option<([f32; 3], [f32; 3])>) {
+    VR_AIM.lock().unwrap().0 = aim;
+}
+
+/// The right hand's ray as VR last gave it (see [`set_vr_aim`]).
+pub fn vr_aim() -> Option<([f32; 3], [f32; 3])> {
+    VR_AIM.lock().unwrap().0
+}
+
+/// How far along the right hand's ray (metres) the game found its world (`None`: nothing on it).
+pub fn set_vr_aim_reach(reach: Option<f32>) {
+    VR_AIM.lock().unwrap().1 = reach;
+}
+
+/// How far along the right hand's ray the game last found its world (see [`set_vr_aim_reach`]).
+pub fn vr_aim_reach() -> Option<f32> {
+    VR_AIM.lock().unwrap().1
+}
+
+/// The VR view now in effect (see [`set_vr_view`]).
+pub fn vr_view() -> u8 {
+    VR_VIEW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// True when the mouse can drive the pointer, so the window should hide its own cursor over
 /// the picture (the game draws one). Not while another window is in front: then the game draws
 /// none, and the player would not see where the mouse is.

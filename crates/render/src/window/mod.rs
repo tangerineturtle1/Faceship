@@ -1790,6 +1790,13 @@ impl App {
         match status {
             sb4_xr::Status::Exit => {
                 sb4_input::vr(None);
+                sb4_input::set_vr_view(sb4_input::VR_THEATER);
+                sb4_input::vr_turn(0.0);
+                sb4_input::set_vr_hands([None, None]);
+                self.renderer.cursor_in_world = false;
+                self.renderer.third_person_window = false;
+                sb4_input::set_vr_third_person(false);
+                sb4_input::set_vr_aim(None);
                 self.menu.vr_fast_forward = false;
                 return Ok(VrStep::Exit);
             }
@@ -1804,6 +1811,8 @@ impl App {
             sb4_xr::Status::Running { .. } => {}
         }
         vr.follow_settings(&mut self.renderer);
+        vr.see_world_map(sb4_input::vr_world_map(), &mut self.renderer);
+        self.renderer.third_person_window = sb4_input::vr_third_person();
         let frame = vr.session.wait()?;
         // Game frames that came while waiting.
         self.draw_pending();
@@ -1817,7 +1826,39 @@ impl App {
             vr.session.recenter();
         }
         let views = vr.session.views(&frame)?;
-        let reading = vr.session.controls(&frame, &vr.screen, sb4_input::rumbling());
+        // Full dive: the game's camera turns with the head (so Mario moves the way the head faces),
+        // and the pointer meets the panel as the head was when the picture was made.
+        vr.see_head(views.as_ref());
+        let head = self.pace.current.as_ref().and_then(|f| f.vr_head).filter(|_| vr.dive);
+        let panel = vr.pointer_screen();
+        // (The settings menu, while open, is on the panel straight ahead of the seat.)
+        let menu_open = self.menu.menu.is_open();
+        let pointed = panel;
+        vr.session.set_pointer_turn(head.filter(|_| !menu_open));
+        let mut reading = vr.session.controls(&frame, &pointed, sb4_input::rumbling());
+        // While the game's pointer aims at the world, the right hand points through the game's
+        // camera, and the first player's cursor is drawn where it points (not in the window).
+        let lens = self.pace.current.as_ref().and_then(|current| crate::renderer::world_lens(current));
+        let aiming = vr.immersive && !menu_open && sb4_input::vr_aiming();
+        self.renderer.cursor_in_world = aiming && lens.is_some();
+        let mut cursor_at = None;
+        let mut pointer_place = None;
+        let mut aim_ray = None;
+        if let (true, Some(lens), Some(views), Some(remote)) = (aiming, lens, views.as_ref(), reading.remote.as_mut()) {
+            let middle = crate::vr::between_eyes(views);
+            aim_ray = reading.aim.map(|aim| vr.aim_in_camera(aim, middle, head));
+            let aimed = reading.aim.and_then(|aim| vr.world_pointer(aim, middle, head, lens, sb4_input::vr_aim_reach().unwrap_or(crate::vr::AIM_REACH)));
+            remote.pointer = aimed.map(|(place, _)| place);
+            pointer_place = remote.pointer;
+            cursor_at = aimed.map(|(_, depth)| depth);
+        }
+        // (The game finds where the ray meets its world, for the next picture.)
+        sb4_input::set_vr_aim(aim_ray);
+        vr.see_hands(views.as_ref(), reading.hands);
+        // Full dive: the right stick turns; the comfort vignette follows turning and moving.
+        vr.turn(reading.turn);
+        let stick = reading.remote.as_ref().map_or([0.0; 2], |r| r.stick);
+        let vignette = vr.vignette(reading.turn, stick, head.is_some());
         sb4_input::vr(reading.remote.map(|remote| (remote, reading.kind)));
         self.menu.vr_fast_forward = reading.fast_forward;
         if reading.recenter {
@@ -1835,6 +1876,10 @@ impl App {
             self.renderer.wait_idle()?;
         }
         let mut drawn = None;
+        // All round, the screen's layer is shown only while the settings menu is open, on the
+        // panel: the menu in front of the game.
+        let menu_open = self.menu.menu.is_open();
+        let shown = vr.pointer_screen();
         if let Some(views) = &views {
             let screen_image = match screen {
                 Some(size) => Some(vr.session.screen_image(size)?),
@@ -1844,6 +1889,15 @@ impl App {
             let mut both = true;
             for (eye, view) in views.iter().enumerate() {
                 let image = vr.session.eye_image(eye, vr.eye_size)?;
+                // The immersive view: the game's own frame, seen from this eye.
+                if vr.immersive {
+                    let screen_image = if eye == 0 && menu_open { screen_image } else { None };
+                    match self.pace.current.as_ref() {
+                        Some(current) => self.renderer.render_immersive_eye(current, eye, image, crate::vr::immersive_eye(view, vr.dive, crate::vr::between_eyes(views), &panel, head, lens, cursor_at, pointer_place), screen_image, Some((vignette, crate::vr::lens_middle(view))))?,
+                        None => both = false,
+                    }
+                    continue;
+                }
                 let building = sb4_perf::timing();
                 let room = vr.room.frame(view, units, frame.shown_at);
                 sb4_perf::slow_over("room frame built", building, Duration::ZERO);
@@ -1856,7 +1910,7 @@ impl App {
                 drawn = Some(*views);
             }
         }
-        vr.session.end(&frame, drawn.as_ref(), screen.map(|_| &vr.screen))?;
+        vr.session.end(&frame, drawn.as_ref(), screen.filter(|_| !vr.immersive || menu_open).map(|_| &shown))?;
         Ok(VrStep::Drew)
     }
 
@@ -2236,7 +2290,7 @@ fn finish_create(
     // GPU cannot drive the window, the game is played on the monitor as the settings say.
     let mut xr = match &options.vr {
         #[cfg(not(target_os = "macos"))]
-        Some(_) => sb4_xr::Xr::new().map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
+        Some(vr) => sb4_xr::Xr::new(vr.server).map_err(|e| eprintln!("VR: {e}; playing on the monitor")).ok(),
         #[cfg(target_os = "macos")]
         Some(_) => {
             eprintln!("VR: there is no headset runtime on this system; playing on the monitor");

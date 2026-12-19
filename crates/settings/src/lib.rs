@@ -1847,6 +1847,117 @@ impl From<VrTheme> for String {
     }
 }
 
+/// How the game is seen in VR: on a screen in a room of its own (the theater); all round you from
+/// the game's own camera, which your head looks round in (immersive); or all round you from
+/// Mario's own eyes (full dive).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum VrView {
+    #[default]
+    Theater,
+    Immersive,
+    FullDive,
+}
+
+impl VrView {
+    pub const ALL: [Self; 3] = [Self::Theater, Self::Immersive, Self::FullDive];
+
+    /// The game's world all round the player (immersive or full dive), not the theater.
+    pub fn all_round(self) -> bool {
+        self != Self::Theater
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theater => "Theater",
+            Self::Immersive => "Immersive",
+            Self::FullDive => "Full Dive",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Theater => "theater",
+            Self::Immersive => "immersive",
+            Self::FullDive => "full_dive",
+        }
+    }
+}
+
+impl From<String> for VrView {
+    fn from(name: String) -> Self {
+        Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(name.trim())).unwrap_or_default()
+    }
+}
+
+impl From<VrView> for String {
+    fn from(view: VrView) -> String {
+        view.name().into()
+    }
+}
+
+/// Which VR server's runtime is tried first. Auto tries the system's active runtime first, then
+/// the runtimes of the servers that are running; a server chosen here is tried before both. One
+/// that is not running, or whose runtime finds no headset, gives way to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum VrServer {
+    #[default]
+    Auto,
+    WiVRn,
+    Monado,
+    SteamVr,
+    VirtualDesktop,
+    MetaLink,
+}
+
+impl VrServer {
+    pub const ALL: [Self; 6] = [Self::Auto, Self::WiVRn, Self::Monado, Self::SteamVr, Self::VirtualDesktop, Self::MetaLink];
+
+    /// The choices on this system: the servers that run on it.
+    pub fn offered() -> &'static [Self] {
+        if cfg!(windows) {
+            &[Self::Auto, Self::VirtualDesktop, Self::MetaLink, Self::SteamVr]
+        } else {
+            &[Self::Auto, Self::WiVRn, Self::Monado, Self::SteamVr]
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::WiVRn => "WiVRn",
+            Self::Monado => "Monado",
+            Self::SteamVr => "SteamVR / ALVR",
+            Self::VirtualDesktop => "Virtual Desktop",
+            Self::MetaLink => "Meta Link",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::WiVRn => "wivrn",
+            Self::Monado => "monado",
+            Self::SteamVr => "steamvr",
+            Self::VirtualDesktop => "virtual_desktop",
+            Self::MetaLink => "meta_link",
+        }
+    }
+}
+
+impl From<String> for VrServer {
+    fn from(name: String) -> Self {
+        Self::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(name.trim())).unwrap_or_default()
+    }
+}
+
+impl From<VrServer> for String {
+    fn from(server: VrServer) -> String {
+        server.name().into()
+    }
+}
+
 /// How the screen curves round you, in VR.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
@@ -1890,11 +2001,33 @@ impl ScreenCurve {
             Self::Flat => None,
             Self::Slight => Some(4.0),
             Self::Curved => Some(2.0),
-            Self::Strong => Some(1.4),
+            Self::Strong => Some(1.0 / 0.7),
             Self::AroundYou => Some(1.0),
         }
     }
+
+    /// The preset's place on the Curve slider (see [`VrSettings::curve_bend`]): its distance over
+    /// its radius, 0 flat to 1 round you.
+    pub fn bend(self) -> f32 {
+        self.radius_per_distance().map_or(0.0, |k| 1.0 / k)
+    }
+
+    /// The preset a bend is, if it is one exactly (to [`BEND_SAME`]).
+    pub fn of_bend(bend: f32) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| (c.bend() - bend).abs() < BEND_SAME)
+    }
+
+    /// The preset nearest a bend.
+    pub fn nearest(bend: f32) -> Self {
+        Self::ALL.into_iter().min_by(|a, b| (a.bend() - bend).abs().total_cmp(&(b.bend() - bend).abs())).unwrap_or_default()
+    }
 }
+
+/// Two bends closer than this are the same (the slider moves by hundredths).
+pub const BEND_SAME: f32 = 0.001;
+
+/// The Curve slider's range: flat to round you.
+pub const VR_CURVE_BEND: (f32, f32) = (0.0, 1.0);
 
 impl From<String> for ScreenCurve {
     fn from(name: String) -> Self {
@@ -1982,6 +2115,12 @@ pub fn vr_recenter_files() -> (PathBuf, PathBuf) {
 
 /// Screen widths and distances allowed in VR, in metres.
 pub const VR_SCREEN_WIDTH: (f32, f32) = (1.0, 8.0);
+/// The immersive panel's width and distance, in metres.
+pub const VR_PANEL_WIDTH: (f32, f32) = (0.8, 6.0);
+pub const VR_PANEL_DISTANCE: (f32, f32) = (0.5, 6.0);
+/// Full dive's smooth turn, in degrees a second; and the snap turn's steps, in degrees.
+pub const VR_TURN_SPEED: (f32, f32) = (30.0, 360.0);
+pub const VR_SNAP_ANGLES: [f32; 5] = [15.0, 30.0, 45.0, 60.0, 90.0];
 pub const VR_SCREEN_DISTANCE: (f32, f32) = (0.6, 6.0);
 /// The most of its circle a curved screen may go round, in radians (300°).
 pub const VR_MAX_ARC: f32 = 300.0 * std::f32::consts::PI / 180.0;
@@ -1992,32 +2131,69 @@ pub const VR_MAX_ARC: f32 = 300.0 * std::f32::consts::PI / 180.0;
 pub struct VrSettings {
     /// Play in a VR headset, through the OpenXR runtime, instead of on the monitor.
     pub enabled: bool,
+    /// On a screen in a room, or all round you.
+    pub view: VrView,
     pub theme: VrTheme,
     /// The screen's width, in metres. Its height keeps the game's 16:9.
     pub screen_width: f32,
     /// How far in front of you the middle of the screen is, in metres.
     pub screen_distance: f32,
     pub curve: ScreenCurve,
+    /// How much the screen curves, 0 flat to 1 round you (the screen's distance over the
+    /// radius of its circle): the Curve slider. `None` in a file from before the slider: the
+    /// preset's own bend ([`ScreenCurve::bend`]). [`VrSettings::curve`] is kept as the
+    /// nearest preset, for a build without the slider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curve_bend: Option<f32>,
     pub eye_resolution: EyeResolution,
+    /// The VR server whose runtime is tried first.
+    pub server: VrServer,
+    /// Immersive and full dive: the panel the game's interface is shown on, its width and how
+    /// far in front of you, in metres.
+    pub panel_width: f32,
+    pub panel_distance: f32,
+    /// Full dive: the right stick turns in steps of [`VrSettings::snap_angle`] instead of
+    /// smoothly.
+    pub snap_turn: bool,
+    /// Full dive: how fast the right stick turns, pushed all the way, in degrees a second.
+    pub turn_speed: f32,
+    /// Full dive: each step of a snap turn, in degrees (one of [`VR_SNAP_ANGLES`]).
+    pub snap_angle: f32,
+    /// Full dive, in play: how far the view darkens in from its edges while the player turns or
+    /// moves, 0 (never) to 1.
+    pub vignette: f32,
+    /// Full dive: a second player plays at the window, which shows the game's own camera (third
+    /// person) rather than what the headset sees.
+    pub two_players: bool,
 }
 
 impl Default for VrSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            view: VrView::Theater,
             theme: VrTheme::Starship,
             screen_width: 4.0,
             screen_distance: 3.0,
             curve: ScreenCurve::Slight,
+            curve_bend: None,
             eye_resolution: EyeResolution::Auto,
+            server: VrServer::Auto,
+            panel_width: 2.2,
+            panel_distance: 2.0,
+                snap_turn: false,
+            turn_speed: 120.0,
+            snap_angle: 30.0,
+            vignette: 0.4,
+            two_players: false,
         }
     }
 }
 
 impl VrSettings {
-    /// The defaults, keeping whether VR is on: what the VR page's reset gives.
+    /// The defaults, keeping whether VR is on and the server: what the VR page's reset gives.
     pub fn reset(&self) -> Self {
-        Self { enabled: self.enabled, ..Self::default() }
+        Self { enabled: self.enabled, view: self.view, server: self.server, ..Self::default() }
     }
 
     /// The screen's height, in metres.
@@ -2025,11 +2201,32 @@ impl VrSettings {
         self.screen_width / NATIVE_ASPECT
     }
 
+    /// How much the screen curves, 0 flat to 1 round you: the Curve slider's value.
+    pub fn bend(&self) -> f32 {
+        self.curve_bend.unwrap_or_else(|| self.curve.bend())
+    }
+
+    /// Sets the Curve slider; the preset kept is the nearest.
+    pub fn set_bend(&mut self, bend: f32) {
+        let bend = bend.clamp(VR_CURVE_BEND.0, VR_CURVE_BEND.1);
+        self.curve_bend = Some(bend);
+        self.curve = ScreenCurve::nearest(bend);
+    }
+
+    /// Sets a preset: the slider goes to its exact bend.
+    pub fn set_curve(&mut self, curve: ScreenCurve) {
+        self.curve = curve;
+        self.curve_bend = Some(curve.bend());
+    }
+
     /// The radius of the circle the curved screen is part of, in metres (never so small that
     /// the screen goes more than [`VR_MAX_ARC`] round it), or `None` for a flat screen.
     pub fn curve_radius(&self) -> Option<f32> {
-        let k = self.curve.radius_per_distance()?;
-        Some((k * self.screen_distance).max(self.screen_width / VR_MAX_ARC))
+        let bend = self.bend();
+        if bend < BEND_SAME {
+            return None;
+        }
+        Some((self.screen_distance / bend).max(self.screen_width / VR_MAX_ARC))
     }
 
     /// How many degrees of your view the screen fills from side to side.
@@ -2053,6 +2250,14 @@ impl VrSettings {
         let defaults = Self::default();
         self.screen_width = fix(self.screen_width, VR_SCREEN_WIDTH, defaults.screen_width);
         self.screen_distance = fix(self.screen_distance, VR_SCREEN_DISTANCE, defaults.screen_distance);
+        self.curve_bend = self.curve_bend.map(|b| fix(b, VR_CURVE_BEND, self.curve.bend()));
+        self.panel_width = fix(self.panel_width, VR_PANEL_WIDTH, defaults.panel_width);
+        self.panel_distance = fix(self.panel_distance, VR_PANEL_DISTANCE, defaults.panel_distance);
+        self.turn_speed = fix(self.turn_speed, VR_TURN_SPEED, defaults.turn_speed);
+        self.vignette = fix(self.vignette, (0.0, 1.0), defaults.vignette);
+        if !VR_SNAP_ANGLES.contains(&self.snap_angle) {
+            self.snap_angle = defaults.snap_angle;
+        }
         if let EyeResolution::Fixed { width, height } = &mut self.eye_resolution {
             *width = (*width).clamp(EyeResolution::SIDE.0, EyeResolution::SIDE.1);
             *height = (*height).clamp(EyeResolution::SIDE.0, EyeResolution::SIDE.1);
@@ -2596,6 +2801,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.vr.theme, VrTheme::Starship);
         assert_eq!(s.vr.curve, ScreenCurve::Slight);
+        assert_eq!(s.vr.server, VrServer::Auto, "a settings file from before the row: Auto");
         assert_eq!(s.vr.eye_resolution, EyeResolution::Auto);
         assert_eq!(s.graphics.msaa, 2);
         for theme in VrTheme::ALL {
@@ -2603,6 +2809,42 @@ mod tests {
         }
         assert_eq!(VrTheme::WorldS.world(), Some(7));
         assert_eq!(VrTheme::Starship.world(), None);
+    }
+
+    #[test]
+    fn the_curve_slider_holds_any_bend_and_the_presets_are_points_on_it() {
+        // A file from before the slider keeps its preset's curve, and is written as it was.
+        let old = Settings::from_toml("[vr]\ncurve = \"curved\"\nscreen_distance = 2.0\n").unwrap();
+        assert_eq!((old.vr.curve_bend, old.vr.bend()), (None, 0.5));
+        assert_eq!(old.vr.curve_radius(), Some(4.0));
+        assert!(!old.to_toml().unwrap().contains("curve_bend"));
+        // Each preset puts the slider exactly on its own bend, and is found there again.
+        let mut vr = VrSettings::default();
+        for preset in ScreenCurve::ALL {
+            vr.set_curve(preset);
+            assert_eq!(ScreenCurve::of_bend(vr.bend()), Some(preset));
+            assert_eq!(vr.curve_radius().is_none(), preset == ScreenCurve::Flat);
+        }
+        // Between presets: no preset is lit, the nearest is kept for older builds, the radius
+        // follows the slider, and both are written.
+        vr.screen_distance = 3.0;
+        vr.set_bend(0.4);
+        assert_eq!((ScreenCurve::of_bend(vr.bend()), vr.curve), (None, ScreenCurve::Curved));
+        assert!((vr.curve_radius().unwrap() - 7.5).abs() < 1e-4);
+        let mut file = Settings::default();
+        file.vr = vr.clone();
+        let back = Settings::from_toml(&file.to_toml().unwrap()).unwrap();
+        assert_eq!(back.vr.bend(), 0.4);
+        assert_eq!(back.vr.curve, ScreenCurve::Curved);
+        // More bend, more of the view.
+        let less = VrSettings { curve_bend: Some(0.2), ..vr.clone() }.degrees_wide();
+        let more = VrSettings { curve_bend: Some(0.8), ..vr.clone() }.degrees_wide();
+        assert!(more > less);
+        // Out of range, or not a number: held to the range, or the preset's.
+        let wild = Settings::from_toml("[vr]\ncurve = \"strong\"\ncurve_bend = 3.0\n").unwrap();
+        assert_eq!(wild.vr.bend(), 1.0);
+        let nan = Settings::from_toml("[vr]\ncurve = \"slight\"\ncurve_bend = nan\n").unwrap();
+        assert_eq!(nan.vr.bend(), 0.25);
     }
 
     #[test]

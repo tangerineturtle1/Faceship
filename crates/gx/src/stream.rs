@@ -1769,6 +1769,8 @@ impl CommandStream {
         };
         let mut frame = std::mem::replace(&mut self.frame, self.pool.take());
         frame.number = self.frame_number;
+        frame.vr_head = crate::frame::vr_head();
+        frame.vr_third_person = crate::frame::vr_third_person();
         frame.texture_pack = self.textures.take_pack_change();
         frame.picture = self.shown + u64::from(!shown);
         if !frame.peeks.is_empty() {

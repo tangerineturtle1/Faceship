@@ -58,6 +58,12 @@ struct Blocks {
     jitter: u32,
     view_x: u32,
     view_y: u32,
+    // VR's immersive view (0: none): where the eye's words start in `consts` (the low 31 bits).
+    // A 3x4 matrix by rows, from the game's view to the eye's, then the eye's lens as the first
+    // four projection parameters, then the interface's panel: half its width and height and how
+    // far in front it is, in the game's units. A draw in perspective is seen through them; with
+    // bit 31, a draw of the game's interface is put on the panel.
+    eye: u32,
 }
 
 //#if !PATHTRACE
@@ -520,14 +526,37 @@ fn attenuation(k: vec3<f32>, c: f32) -> f32 {
     return sum;
 }
 
+fn whole_viewport() -> bool {
+    return abs(xrf(0x1Au)) * 2.0 >= WHOLE_VIEWPORT.x && abs(xrf(0x1Bu)) * 2.0 >= WHOLE_VIEWPORT.y;
+}
+
+// VR's full dive, the window from a camera of its own (bit 28 of `Blocks::eye`): the vertex and
+// its normal in that camera's space, for the lights that go with the camera.
+var<private> own_camera: bool = false;
+var<private> own_pos: vec3<f32>;
+var<private> own_normal: vec3<f32>;
+
+fn see_own_camera(pos: vec3<f32>, n: vec3<f32>) {
+    own_camera = (pc.eye >> 28u & 1u) != 0u && (sp_xmisc() & 2u) == 0u && whole_viewport();
+    if (own_camera) {
+        let e = pc.eye & 0x0FFFFFFFu;
+        own_pos = eye_turned(e, pos);
+        own_normal = eye_turned(e, n) - eye_turned(e, vec3<f32>(0.0));
+    }
+}
+
 // The light i's share of a lighting channel.
 fn light_term(i: u32, diffuse: u32, attn_fn: u32, pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return light_factor(i, diffuse, attn_fn, pos, n) * rgba(word(pc.lights + i * 16u + 3u));
 }
 
 // What the light i's colour is multiplied by: its attenuation and how it falls on the surface.
-fn light_factor(i: u32, diffuse: u32, attn_fn: u32, pos: vec3<f32>, n: vec3<f32>) -> f32 {
+fn light_factor(i: u32, diffuse: u32, attn_fn: u32, at: vec3<f32>, facing: vec3<f32>) -> f32 {
     let b = pc.lights + i * 16u;
+    // (A light the game marked as going with the camera: see its `second_player::lights`.)
+    let own = own_camera && word(b) != 0u;
+    let pos = select(at, own_pos, own);
+    let n = select(facing, own_normal, own);
     let cosatt = vec3<f32>(float(b + 4u), float(b + 5u), float(b + 6u));
     let distatt = vec3<f32>(float(b + 7u), float(b + 8u), float(b + 9u));
     let lpos = vec3<f32>(float(b + 10u), float(b + 11u), float(b + 12u));
@@ -717,16 +746,46 @@ fn eye_position(position: vec3<f32>, pm: u32) -> vec3<f32> {
 }
 
 // Where a place in eye space goes in Vulkan's clip space.
-fn clip_position(pos: vec3<f32>) -> vec4<f32> {
+fn clip_position(at: vec3<f32>) -> vec4<f32> {
     // Projection: perspective or orthographic, six parameters.
-    let p0 = xrf(0x20u);
-    let p1 = xrf(0x21u);
-    let p2 = xrf(0x22u);
-    let p3 = xrf(0x23u);
-    let p4p = xrf(0x24u);
-    let p5 = xrf(0x25u);
+    var pos = at;
+    var p0 = xrf(0x20u);
+    var p1 = xrf(0x21u);
+    var p2 = xrf(0x22u);
+    var p3 = xrf(0x23u);
+    var p4p = xrf(0x24u);
+    var p5 = xrf(0x25u);
+    let perspective = (sp_xmisc() & 2u) == 0u;
+    // VR's immersive view (see `Blocks::eye`): the world seen from the eye, through its own lens
+    // (the game's depth range kept); the game's interface on a panel in front of the player.
+    let e = pc.eye & 0x0FFFFFFFu;
+    let panel = pc.eye != 0u && (pc.eye >> 31u) != 0u;
+    // (The first player's cursor while it aims at the world: on a panel as wide as the game's own
+    // view, so that it is seen where the world it points at is.)
+    let panel_words = select(16u, 20u, (pc.eye >> 30u & 1u) != 0u);
+    // (Only the world as the picture shows it, over the whole framebuffer: a model drawn into a
+    // corner of it to be copied (the file select's planets, Mario's shadow) is drawn as the game
+    // draws it, the viewport's half width and height being 0x1A and 0x1B.)
+    let whole = whole_viewport();
+    if (pc.eye != 0u && perspective && !panel && whole) {
+        pos = eye_turned(e, pos);
+        p0 = float(e + 12u);
+        p1 = float(e + 13u);
+        p2 = float(e + 14u);
+        p3 = float(e + 15u);
+        // The eye's own near plane, the game's far one: the game's near is a metre out, which cut
+        // through what is close to the eyes. (p4 = -near / (far - near), p5 = far times that.)
+        let near = float(e + 19u);
+        if (near > 0.0 && p4p != 0.0) {
+            let far = p5 / p4p;
+            if (far > near) {
+                p4p = -near / (far - near);
+                p5 = far * p4p;
+            }
+        }
+    }
     var clip: vec4<f32>;
-    if ((sp_xmisc() & 2u) == 0u) {
+    if (perspective) {
         clip = vec4<f32>(p0 * pos.x + p1 * pos.z, p2 * pos.y + p3 * pos.z, p4p * pos.z + p5, -pos.z);
     } else {
         clip = vec4<f32>(p0 * pos.x + p1, p2 * pos.y + p3, p4p * pos.z + p5, 1.0);
@@ -734,9 +793,39 @@ fn clip_position(pos: vec3<f32>) -> vec4<f32> {
     // Window depth is farZ + zRange * (z / w) in 24-bit units; Vulkan wants 0..1 times w.
     let zrange = xrf(0x1Cu);
     let zfar = xrf(0x1Fu);
-    let depth = (zfar * clip.w + zrange * clip.z) / 16777216.0;
+    var depth = (zfar * clip.w + zrange * clip.z) / 16777216.0;
+    if (panel) {
+        // Where it falls on the game's picture (-1 to 1 across and up), at that place on the
+        // panel, which stands straight ahead of where the view was put straight.
+        let w = select(clip.w, 1e-6, abs(clip.w) < 1e-6);
+        var on = clip.xy / w;
+        // (The first player's cursor aiming at the world: drawn smaller about where it points.)
+        if ((pc.eye >> 29u & 1u) != 0u) {
+            let aim = vec2<f32>(float(e + 23u), float(e + 24u));
+            on = aim + (on - aim) * float(e + 25u);
+        }
+        let seen = eye_turned(e, vec3<f32>(on.x * float(e + panel_words), on.y * float(e + panel_words + 1u), -float(e + panel_words + 2u)));
+        let lens = vec4<f32>(float(e + 12u), float(e + 13u), float(e + 14u), float(e + 15u));
+        let out = vec4<f32>(lens.x * seen.x + lens.y * seen.z, lens.z * seen.y + lens.w * seen.z, 0.0, -seen.z);
+        return vec4<f32>(out.x, -out.y, depth / w * out.w, out.w);
+    }
     // The game's y axis points up; Vulkan's framebuffer y points down.
     return vec4<f32>(clip.x, -clip.y, depth, clip.w);
+}
+
+// VR's immersive view: a viewport this large or larger (framebuffer pixels across and down; the
+// picture is 640 by 456) shows the world, and is seen from the eye.
+const WHOLE_VIEWPORT: vec2<f32> = vec2<f32>(600.0, 400.0);
+
+// VR's immersive view: a place in the game's view space as the eye sees it (the eye's 3x4
+// matrix at `e` in `consts`, by rows).
+fn eye_turned(e: u32, p: vec3<f32>) -> vec3<f32> {
+    let p4 = vec4<f32>(p, 1.0);
+    return vec3<f32>(
+        dot(vec4<f32>(float(e), float(e + 1u), float(e + 2u), float(e + 3u)), p4),
+        dot(vec4<f32>(float(e + 4u), float(e + 5u), float(e + 6u), float(e + 7u)), p4),
+        dot(vec4<f32>(float(e + 8u), float(e + 9u), float(e + 10u), float(e + 11u)), p4),
+    );
 }
 
 // Where the vertex was in clip space in the picture shown before: through the matrices and
@@ -784,6 +873,7 @@ fn transform(v: VertexIn) -> Varyings {
     }
 
     // Lighting: two channels, colour and alpha controlled separately.
+    see_own_camera(pos, n);
     var colors: array<vec4<f32>, 2>;
     for (var c = 0u; c < 2u; c++) {
         var vcolor = v.color0;

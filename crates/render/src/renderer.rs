@@ -35,6 +35,46 @@ pub const EFB_WIDTH: u32 = 640;
 pub const EFB_HEIGHT: u32 = 528;
 /// The framebuffer lines the picture shows.
 const PICTURE_LINES: u32 = 456;
+/// VR's immersive view: the words of an eye (see `sb4_gx::frame::Blocks::eye`): its matrix, its
+/// lens, the interface's panel, its near plane, and the panel the game's whole view spans (for
+/// the cursor aiming at the world).
+pub const EYE_WORDS: usize = 26;
+/// `Blocks::eye`'s bit for a draw of the game's interface, put on the panel; and with it, the
+/// bit for one put on the panel the game's whole view spans instead.
+const EYE_PANEL: u32 = 1 << 31;
+const EYE_VIEW: u32 = 1 << 30;
+/// With [`EYE_VIEW`]: the first player's cursor, drawn smaller about where it points (the eye's
+/// words 23 to 25: that place on the game's picture, -1 to 1 across and up, and how much smaller).
+const EYE_CURSOR: u32 = 1 << 29;
+/// The window from a camera of its own (see [`third_person_words`]): the lights that go with the
+/// camera are worked out from that one.
+const EYE_OWN: u32 = 1 << 28;
+/// The BP register the game marks draws by while VR runs all round (see the game's
+/// `vr_pointer`): in its low two bits the first player's cursor ([`MARKED_CURSOR`]), or what else
+/// is drawn where the world is in the eyes (Yoshi's lock-on marks, [`MARKED_IN_WORLD`]); above
+/// them how far ahead of the game's camera it is to be seen, in its units (0: not said).
+const CURSOR_MARK: u32 = 0x6F;
+const MARKED_CURSOR: u32 = 1;
+const MARKED_IN_WORLD: u32 = 2;
+/// And what is drawn in the window alone (the second player's cursor; Mario's body while the
+/// window shows the game's own camera).
+const MARKED_NOT_IN_EYES: u32 = 3;
+/// And, the same kind with a depth of 1, the other way round: what is drawn in the eyes alone
+/// (the gloves on the player's hands, while the window shows Mario's own).
+const MARKED_EYES_ONLY: u32 = 1;
+
+/// Whether a draw marked `mark` (its kind), `depth`, is left out of a VR eye's pass (`eye`) or the
+/// window's.
+fn left_out(mark: Option<u32>, depth: u32, eye: bool, cursor_in_world: bool) -> bool {
+    match mark {
+        Some(MARKED_CURSOR) => cursor_in_world && !eye,
+        Some(MARKED_NOT_IN_EYES) => eye != (depth == MARKED_EYES_ONLY),
+        _ => false,
+    }
+}
+/// VR's immersive view: at most this many marked draws are each seen at a depth of their own
+/// (see [`Renderer::render_immersive_eye`]).
+const MAX_MARKED: usize = 16;
 /// Limits on the internal resolution, as a multiple of the picture's size on screen.
 const MIN_SCALE: f32 = 0.25;
 const MAX_SCALE: f32 = 8.0;
@@ -183,6 +223,44 @@ fn pane_share(frame: &Frame, draw: &Draw) -> f32 {
     });
     // (The viewport is 2 by 2. What is not a number covers nothing.)
     (area.sum::<f32>() / 4.0).max(0.0)
+}
+
+/// The game's camera's lens in `frame`: the first four projection words (across: scale and
+/// offset; up: scale and offset) of its first perspective draw over the whole picture, as VR's
+/// immersive view takes the world to be.
+pub fn world_lens(frame: &Frame) -> Option<[f32; 4]> {
+    frame.commands.iter().find_map(|command| {
+        let Command::Draw(draw) = command else { return None };
+        let xf = draw.blocks.xf_regs as usize;
+        let word = |at: usize| frame.consts.get(xf + at).copied();
+        let float = |at: usize| word(at).map(f32::from_bits);
+        let whole = float(0x1A)?.abs() * 2.0 >= WHOLE_VIEWPORT[0] && float(0x1B)?.abs() * 2.0 >= WHOLE_VIEWPORT[1];
+        (word(0x26)? == 0 && whole).then_some(())?;
+        Some([float(0x20)?, float(0x21)?, float(0x22)?, float(0x23)?])
+    })
+}
+
+/// VR's full dive, the window in third person: the eye's words that show `frame` from the game's
+/// own camera (`Frame::vr_third_person`), through a lens of the game's own field of view, its
+/// interface as the game draws it.
+fn third_person_words(frame: &Frame) -> Option<[f32; EYE_WORDS]> {
+    let (to_own, fovy) = frame.vr_third_person?;
+    let up = 1.0 / (fovy.to_radians() / 2.0).tan();
+    let across = world_lens(frame).filter(|l| l[2] > 0.0).map_or(up * 9.0 / 16.0, |l| up * l[0] / l[2]);
+    let mut words = [0.0; EYE_WORDS];
+    words[..12].copy_from_slice(&to_own);
+    words[12..16].copy_from_slice(&[across, 0.0, up, 0.0]);
+    up.is_finite().then_some(words)
+}
+
+/// A viewport this large or larger (framebuffer pixels across and down) shows the world (the
+/// shader's `WHOLE_VIEWPORT`).
+const WHOLE_VIEWPORT: [f32; 2] = [600.0, 400.0];
+
+/// VR's immersive view: whether an interface draw of a kind of [`Renderer::interface_kinds`]'s is a
+/// fade: a pane ([`is_pane`]) of a colour alone, blended over the picture.
+fn is_fade(kind: u8, draw: &Draw) -> bool {
+    kind & PANE != 0 && kind & 7 == 2 && draw.textures.iter().all(|t| t.id == 0)
 }
 
 /// The words a row of the interface's coverage has for a render target of `extent`: one for
@@ -407,8 +485,10 @@ struct CopyParams {
     scales: [f32; 2],
     /// How much of the source one texel covers (read when places are averaged).
     texel: [f32; 2],
-    /// To a whole number of 16 bytes, as the shader's block is.
-    _pad: [u32; 2],
+    /// VR's comfort vignette on a display copy: how strong (0: none), and its middle across and
+    /// down the copied region, in 65535ths, 16 bits each.
+    vignette: f32,
+    vignette_middle: u32,
 }
 
 impl CopyParams {
@@ -425,7 +505,8 @@ impl CopyParams {
             rows: [(r.y as f32 + 0.5) * line, ((r.y + r.height) as f32 - 0.5) * line],
             scales,
             texel: [0.0; 2],
-            _pad: [0; 2],
+            vignette: 0.0,
+            vignette_middle: 0,
         }
     }
 
@@ -1860,6 +1941,43 @@ pub struct Renderer {
     eyes: [Option<Target>; 2],
     /// VR: the size of the eyes' pictures in framebuffer pixels.
     eye_units: (u32, u32),
+    /// VR's immersive view: the eye the game's frame is being drawn for now (its words: see
+    /// `Blocks::eye`), and where they are in the frame's buffer while it is.
+    immersive_eye: Option<[f32; EYE_WORDS]>,
+    eye_at: u32,
+    /// The draws of the game's interface in the frame being drawn for an eye
+    /// ([`Self::hud_kinds`]), and whether the draw being made is one.
+    immersive_hud: Vec<u8>,
+    /// VR's comfort vignette on the eye being drawn: how strong, and its middle across and down
+    /// the eye's picture (see [`Self::render_immersive_eye`]).
+    eye_vignette: Option<(f32, [f32; 2])>,
+    panel_now: bool,
+    /// The draw recorded now is the first player's cursor (see [`CURSOR_MARK`]); and while VR's
+    /// pointer aims at the world, it is drawn where it points there in the eyes, and not at all
+    /// in the window.
+    cursor_now: bool,
+    pub cursor_in_world: bool,
+    /// VR's full dive: the window shows the game's own camera (see [`third_person_words`]).
+    pub third_person_window: bool,
+    /// The pass recorded now is a VR eye's.
+    eye_pass: bool,
+    /// How far ahead of the game's camera the marked draw recorded now is to be seen, in its
+    /// units (0: as far as the cursor's aim; see [`CURSOR_MARK`]).
+    depth_now: u32,
+    /// The marked draw recorded now is the first player's cursor itself ([`MARKED_CURSOR`]).
+    pointer_now: bool,
+    /// VR's immersive view: the depths marked draws are seen at this frame, in the game's units,
+    /// each with words of the eye's own (see [`Renderer::render_immersive_eye`]).
+    immersive_marked: Vec<u32>,
+    /// VR's immersive view: the frame's flat draws of a copy of the picture made in a frame
+    /// before (the pause menu's still of the game behind it), by their place among its commands:
+    /// not drawn in the eyes, where a flat picture of another moment's view is out of place.
+    immersive_stale: Vec<bool>,
+
+    /// Each eye's own copies of the picture (and their spares), put in place of the window's
+    /// while that eye's frame is drawn: a picture the game copies and shows again later (a
+    /// frozen frame as a menu fades in) is then that eye's own, not the eye's drawn last.
+    eye_copies: [(FastMap<u64, Image>, FastMap<u64, Image>); 2],
     /// VR: the game's pictures shown are copied into `screen` as well…
     vr_screen: bool,
     /// …which the eyes' passes copy into the headset's image of the screen.
@@ -2927,6 +3045,21 @@ impl Renderer {
             room_prepared: 0,
             eyes: [None, None],
             eye_units: (1, 1),
+            immersive_eye: None,
+            eye_at: 0,
+            immersive_hud: Vec::new(),
+            eye_vignette: None,
+            panel_now: false,
+            cursor_now: false,
+            cursor_in_world: false,
+            third_person_window: false,
+            eye_pass: false,
+            depth_now: 0,
+            pointer_now: false,
+            immersive_stale: Vec::new(),
+            immersive_marked: Vec::new(),
+
+            eye_copies: Default::default(),
             vr_screen: false,
             screen: None,
             menu_screen: None,
@@ -3272,10 +3405,24 @@ impl Renderer {
                 continue;
             }
             let draw_blocks = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
+            // (The first player's cursor, while VR points at the world: not in the window.)
+            let mark = frame.consts.get((draw_blocks.bp + CURSOR_MARK) as usize).copied();
+            let depth_marked = mark.map_or(0, |m| m >> 2);
+            let mark = mark.map(|m| m & 3);
+            if left_out(mark, depth_marked, self.eye_pass, self.cursor_in_world) {
+                continue;
+            }
+            if self.immersive_stale.get(i).copied().unwrap_or(false) {
+                continue;
+            }
             let was = self.motion_on.then(|| before.and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
             self.hud_now = hud.get(i).copied().unwrap_or(0);
+            self.panel_now = self.immersive_hud.get(i).is_some_and(|&kind| kind != 0);
+            self.cursor_now = matches!(mark, Some(MARKED_CURSOR | MARKED_IN_WORLD));
+            self.depth_now = depth_marked;
+            self.pointer_now = mark == Some(MARKED_CURSOR);
             let drawn = self.draw(cmd, f, draw, draw_blocks, was, (&frame.consts, blended), &mut bound, traced.get(i).copied().unwrap_or(Traced::No));
-            self.hud_now = 0;
+            (self.hud_now, self.cursor_now) = (0, false);
             drawn?;
         }
         Ok(())
@@ -3447,6 +3594,12 @@ impl Renderer {
         if !self.cover_wanted() && !self.split_wanted() {
             return vec![0; frame.commands.len()];
         }
+        self.interface_kinds(frame, blocks, blended)
+    }
+
+    /// [`Self::hud_kinds`] whether or not HDR or an upscaler wants it (VR's immersive view puts
+    /// the interface on its panel).
+    fn interface_kinds(&self, frame: &Frame, blocks: Option<&[Blocks]>, blended: Option<&dyn Blend>) -> Vec<u8> {
         let consts = &frame.consts;
         // The framebuffer copies the frame makes, as the draws after them read them.
         let copied: FastSet<u64> = frame.commands.iter().filter_map(|c| if let Command::CopyToTexture(copy) = c { Some(copy.id) } else { None }).collect();
@@ -4378,7 +4531,15 @@ impl Renderer {
     /// or not, before the next frame, whose draws may use its copies.
     pub fn render_blended(&mut self, frame: &Frame, blended: Option<&dyn Blend>, show: bool) -> Result<()> {
         self.send_metadata();
-        self.render_pass(frame, blended, show, Pass::Game)
+        // VR's full dive, the window in third person: the frame seen from the game's own camera.
+        let third = self.third_person_window.then(|| third_person_words(frame)).flatten();
+        if third.is_none() {
+            return self.render_pass(frame, blended, show, Pass::Game);
+        }
+        self.immersive_eye = third;
+        let result = self.render_pass(frame, blended, show, Pass::Game);
+        self.immersive_eye = None;
+        result
     }
 
     /// Whether frames are drawn with motion vectors (an upscaler is on, on the window).
@@ -4854,7 +5015,7 @@ impl Renderer {
         let extra_words = blended.map_or(0, |b| b.words());
         {
             let pf = &mut self.frames[f];
-            let consts_size = (const_bytes.len() + 4 * (extra_words + JITTER_WORDS)) as u64;
+            let consts_size = (const_bytes.len() + 4 * (extra_words + JITTER_WORDS + EYE_WORDS * (1 + MAX_MARKED))) as u64;
             let replaced = [
                 self.gpu.ensure_host_buffer(&mut pf.vertices, frame.vertices.len() as u64, GEOMETRY_USE | vk::BufferUsageFlags::VERTEX_BUFFER)?,
                 self.gpu.ensure_host_buffer(&mut pf.indices, index_bytes.len() as u64, GEOMETRY_USE | vk::BufferUsageFlags::INDEX_BUFFER)?,
@@ -4881,6 +5042,25 @@ impl Renderer {
             let [across, down] = self.upscale_now.jitter;
             pf.consts.words_mut(const_bytes.len() + 4 * extra_words, JITTER_WORDS).copy_from_slice(&[across.to_bits(), down.to_bits(), 0, 0]);
             self.jitter_at = (frame.consts.len() + extra_words) as u32;
+            // VR's immersive view: this eye's words after them, for every draw to find.
+            self.eye_at = match self.immersive_eye {
+                Some(eye) => {
+                    let at = const_bytes.len() + 4 * (extra_words + JITTER_WORDS);
+                    pf.consts.words_mut(at, EYE_WORDS).copy_from_slice(&eye.map(f32::to_bits));
+                    // Then a copy for each marked draw seen at its own depth: the panel the game's
+                    // whole view spans, that far off.
+                    for (slot, &depth) in self.immersive_marked.iter().take(MAX_MARKED).enumerate() {
+                        let mut words = eye;
+                        let scale = depth as f32 / words[22].max(1e-3);
+                        for w in &mut words[20..23] {
+                            *w *= scale;
+                        }
+                        pf.consts.words_mut(at + 4 * EYE_WORDS * (1 + slot), EYE_WORDS).copy_from_slice(&words.map(f32::to_bits));
+                    }
+                    (frame.consts.len() + extra_words + JITTER_WORDS) as u32
+                }
+                None => 0,
+            };
         }
 
         let whole = self.frames[f].cmd;
@@ -5196,6 +5376,20 @@ impl Renderer {
                     // (Where it was is not known: where it is, so it has not moved.)
                     let before = self.motion_on.then(|| motion_before.as_ref().and_then(|b| b.get(i)).copied().unwrap_or(draw_blocks));
                     self.hud_now = hud.get(i).copied().unwrap_or(0);
+                    self.panel_now = self.immersive_hud.get(i).is_some_and(|&kind| kind != 0);
+                    let mark = frame.consts.get((draw_blocks.bp + CURSOR_MARK) as usize).copied();
+                    let depth_marked = mark.map_or(0, |m| m >> 2);
+                    let mark = mark.map(|m| m & 3);
+                    self.cursor_now = matches!(mark, Some(MARKED_CURSOR | MARKED_IN_WORLD));
+                    self.depth_now = depth_marked;
+            self.pointer_now = mark == Some(MARKED_CURSOR);
+                    self.pointer_now = mark == Some(MARKED_CURSOR);
+                    if left_out(mark, depth_marked, self.eye_pass, self.cursor_in_world) {
+                        continue;
+                    }
+                    if self.immersive_stale.get(i).copied().unwrap_or(false) {
+                        continue;
+                    }
                     // The scene's depth, for the upscaler, before the game writes over it (see
                     // `Renderer::scene_depth`).
                     if self.motion_on && world_drawn && fills_depth(&draw.state) {
@@ -5293,7 +5487,7 @@ impl Renderer {
                     }
                     let to_src = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_READ);
                     let mixed = self.mix_shown_lines && filter.mixes();
-                    let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0;
+                    let plain = !mixed && filter.keeps_brightness() && *gamma == 1.0 && self.eye_vignette.is_none();
                     let read = if mixed { self.with_filter_lines(src) } else { src };
                     let picture = match self.resolve(cmd, vk::ImageAspectFlags::COLOR, read, to_src) {
                         Some(resolved) => resolved,
@@ -5788,6 +5982,129 @@ impl Renderer {
         self.swap_target(&mut target);
         self.eyes[eye] = Some(target);
         result
+    }
+
+    /// VR's immersive view: draws the game's frame for eye `eye` (0 left, 1 right), seen through
+    /// `words` (see `Blocks::eye`), into its render target, laid out as the game's framebuffer
+    /// ([`Self::set_game_eyes`]), and copies the picture into `out`, a headset image. The
+    /// frame must have been drawn already ([`Self::render`]): its textures and copies are made.
+    /// With `screen`, the last game picture is copied into that headset image too, as
+    /// [`Self::render_eye`] does (the settings menu shown on the panel while it is open).
+    /// With `vignette`, the comfort vignette's strength and middle (across and down, 0 to 1) are
+    /// laid over the eye's picture.
+    #[allow(clippy::too_many_arguments)]
+    /// The eye's words the draw recorded now reads: the eye's own, or for a marked draw seen at
+    /// a depth of its own, its copy (see [`Self::render_immersive_eye`]).
+    fn eye_words_now(&self) -> u32 {
+        if self.eye_at == 0 || !(self.eye_pass && self.cursor_now && self.cursor_in_world) {
+            return self.eye_at;
+        }
+        match self.immersive_marked.iter().take(MAX_MARKED).position(|&depth| depth == self.depth_now && depth != 0) {
+            Some(slot) => self.eye_at + (EYE_WORDS * (1 + slot)) as u32,
+            None => self.eye_at,
+        }
+    }
+
+    pub fn render_immersive_eye(&mut self, frame: &Frame, eye: usize, out: vk::Image, words: [f32; EYE_WORDS], screen: Option<vk::Image>, vignette: Option<(f32, [f32; 2])>) -> Result<()> {
+        let Some(mut target) = self.eyes.get_mut(eye).and_then(Option::take) else {
+            return Err(format!("no render target for eye {eye}"));
+        };
+        self.swap_target(&mut target);
+        self.immersive_eye = Some(words);
+        self.eye_pass = true;
+        let copied: FastSet<u64> = frame.commands.iter().filter_map(|c| if let Command::CopyToTexture(copy) = c { Some(copy.id) } else { None }).collect();
+        self.immersive_stale = frame
+            .commands
+            .iter()
+            .map(|command| {
+                let Command::Draw(draw) = command else { return false };
+                let flat = frame.consts.get(draw.blocks.xf_regs as usize + 0x26).is_some_and(|&p| p != 0);
+                flat && draw.textures.iter().any(|t| t.id != 0 && self.copies.contains(&t.id) && !copied.contains(&t.id))
+            })
+            .collect();
+        // The depths the frame's marked draws ask for, each with its own words.
+        self.immersive_marked.clear();
+        for command in &frame.commands {
+            let Command::Draw(draw) = command else { continue };
+            let depth = frame.consts.get((draw.blocks.bp + CURSOR_MARK) as usize).filter(|&m| m & 3 != MARKED_NOT_IN_EYES).map_or(0, |m| m >> 2);
+            if depth != 0 && !self.immersive_marked.contains(&depth) && self.immersive_marked.len() < MAX_MARKED {
+                self.immersive_marked.push(depth);
+            }
+        }
+        // (The game's interface goes on the panel: which draws it is, as the window's HDR finds it.
+        // A fade is drawn over all the eye sees instead, as the game draws it over all its picture.)
+        self.immersive_hud = self.interface_kinds(frame, None, None);
+        for (kind, command) in self.immersive_hud.iter_mut().zip(&frame.commands) {
+            if let Command::Draw(draw) = command
+                && is_fade(*kind, draw)
+            {
+                *kind = 0;
+            }
+        }
+        self.swap_copies(eye);
+        self.eye_vignette = vignette.filter(|(strength, _)| *strength > 0.0);
+        let result = self.render_pass(frame, None, true, Pass::Eye { image: out, screen });
+        self.eye_vignette = None;
+        self.swap_copies(eye);
+        self.immersive_eye = None;
+        self.immersive_hud.clear();
+        self.immersive_stale.clear();
+        self.eye_pass = false;
+        (self.eye_at, self.panel_now, self.cursor_now) = (0, false, false);
+        self.swap_target(&mut target);
+        self.eyes[eye] = Some(target);
+        result
+    }
+
+    /// VR's immersive view: swaps eye `eye`'s copies of the picture with the ones in use (the
+    /// window's, or after its frame the eye's own back again). A copy the eye has not made yet
+    /// is not there while its frame is drawn, until it makes it.
+    fn swap_copies(&mut self, eye: usize) {
+        let ids: Vec<u64> = self.copies.iter().copied().collect();
+        let (kept, kept_spares) = &mut self.eye_copies[eye];
+        for id in ids {
+            for (now, apart) in [(&mut self.textures, &mut *kept), (&mut self.spares, &mut *kept_spares)] {
+                let mine = apart.remove(&id);
+                if let Some(theirs) = now.remove(&id) {
+                    apart.insert(id, theirs);
+                }
+                if let Some(mine) = mine {
+                    now.insert(id, mine);
+                }
+            }
+        }
+    }
+
+    /// VR's immersive view: makes the eyes' render targets `width`×`height` pixels for the
+    /// game's picture, its 640×456 framebuffer units stretched over them across and down, so
+    /// its copies of the picture (glows, blurs, what is seen through water) line up as in the
+    /// window. With `None`, lets them go. Waits for the GPU; the old ones stay if the new ones
+    /// cannot be made.
+    pub fn set_game_eyes(&mut self, size: Option<(u32, u32)>) -> Result<()> {
+        self.wait_idle()?;
+        let mut made: Vec<Target> = Vec::with_capacity(2);
+        if let Some((width, height)) = size {
+            let scale = [width as f32 / EFB_WIDTH as f32, height as f32 / PICTURE_LINES as f32];
+            for _ in 0..2 {
+                match self.make_target(efb_extent(scale), scale) {
+                    Ok(target) => made.push(target),
+                    Err(e) => {
+                        for target in made {
+                            self.destroy_target(target);
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            self.eye_units = (EFB_WIDTH, PICTURE_LINES);
+        }
+        let mut made = made.into_iter();
+        for eye in 0..2 {
+            if let Some(old) = std::mem::replace(&mut self.eyes[eye], made.next()) {
+                self.destroy_target(old);
+            }
+        }
+        Ok(())
     }
 
     /// Development aid: draws a frame of the theater room as the left eye would see it, and
@@ -6416,7 +6733,11 @@ impl Renderer {
         let v = self.efb_scale[1] / extent.height as f32;
         let index = if gamma == 1.0 { 0 } else if gamma < 2.0 { 1 } else { 2 };
         let scales = if self.color == Color::Hdr { [hdr::HEADROOM, 1.0 / hdr::HEADROOM] } else { [0.0; 2] };
-        let params = CopyParams::new(source, [0.0, 0.0, 1.0, 1.0], v, 0, index << 4 | u32::from(!mixed) << 6, filter, scales);
+        let mut params = CopyParams::new(source, [0.0, 0.0, 1.0, 1.0], v, 0, index << 4 | u32::from(!mixed) << 6, filter, scales);
+        if let Some((strength, [x, y])) = self.eye_vignette {
+            let part = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+            (params.vignette, params.vignette_middle) = (strength, part(x) | part(y) << 16);
+        }
         let image_info = [vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: picture.view, image_layout: read.0 }];
         let sampler_info =
             [vk::DescriptorImageInfo { sampler: self.copy.sampler, image_view: vk::ImageView::null(), image_layout: vk::ImageLayout::UNDEFINED }];
@@ -7831,6 +8152,11 @@ impl Renderer {
             jitter: motion.jitter,
             view_x: motion.view_x,
             view_y: motion.view_y,
+            eye: self.eye_words_now()
+                | if self.eye_at != 0 && self.panel_now { EYE_PANEL } else { 0 }
+                | if self.eye_at != 0 && !self.eye_pass { EYE_OWN } else { 0 }
+                | if self.eye_pass && self.cursor_now && self.cursor_in_world { EYE_PANEL | EYE_VIEW } else { 0 }
+                | if self.eye_pass && self.cursor_now && self.cursor_in_world && self.pointer_now { EYE_CURSOR } else { 0 },
             ..blocks
         };
         let d = &self.gpu.device;
@@ -7992,7 +8318,8 @@ impl Drop for Renderer {
             self.gpu.destroy_image(&mut self.alloc, image);
         }
         self.overlay.destroy(&self.gpu, &mut self.alloc);
-        let textures: Vec<Image> = self.textures.drain().chain(self.spares.drain()).map(|(_, i)| i).collect();
+        let eyes = std::mem::take(&mut self.eye_copies).into_iter().flat_map(|(copies, spares)| copies.into_iter().chain(spares));
+        let textures: Vec<Image> = self.textures.drain().chain(self.spares.drain()).chain(eyes).map(|(_, i)| i).collect();
         for image in textures {
             self.gpu.destroy_image(&mut self.alloc, &image);
         }
