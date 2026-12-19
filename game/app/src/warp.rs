@@ -140,7 +140,7 @@ pub fn follow(shown: Arc<AtomicU64>) {
 }
 
 /// Calls a game function with its arguments in r3 and r4, and returns its r3.
-fn call(c: &mut Cpu, f: fn(&mut Cpu), r3: u32, r4: u32) -> u32 {
+pub(crate) fn call(c: &mut Cpu, f: fn(&mut Cpu), r3: u32, r4: u32) -> u32 {
     c.r[3] = r3;
     c.r[4] = r4;
     f(c);
@@ -151,6 +151,8 @@ fn call(c: &mut Cpu, f: fn(&mut Cpu), r3: u32, r4: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub fn hle_frame_loop(c: &mut Cpu) {
     orig_fn_804b6a70(c);
+    crate::full_dive::see_world_map(c);
+    crate::vr_pointer::see_mode(c);
     if !ACTIVE.load(Ordering::Relaxed) {
         return;
     }
@@ -171,7 +173,7 @@ pub fn hle_frame_loop(c: &mut Cpu) {
 /// Whether the scene has a Mario that can be moved. While one scene makes way for the next (a life lost, a galaxy left) the
 /// holder still names the last scene's, whose memory is gone or used for something else: his class's function table and the
 /// part that moves him say whether he is whole.
-fn mario_is_there(c: &mut Cpu) -> bool {
+pub(crate) fn mario_is_there(c: &mut Cpu) -> bool {
     let controller = call(c, fn_80056540, 0, 0);
     if call(c, fn_804baf60, controller, 0) != 0 {
         return false;
