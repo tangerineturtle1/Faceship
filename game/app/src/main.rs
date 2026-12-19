@@ -5,6 +5,7 @@
 extern crate sb4_runtime;
 
 mod hooks;
+mod menus;
 mod messages;
 mod remote;
 mod removed;
