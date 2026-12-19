@@ -14,15 +14,12 @@ use std::path::{Path, PathBuf};
 use sb4_settings::Upscaler;
 
 /// A kit's program under `kits`, if the kit was fetched whole and has it. The kits are Windows
-/// programs: on Linux none is offered (`sb4 build` fetches none there).
+/// programs, but FSR's: on Linux it is FSR 3.1 built from AMD's open source (see [`ffx`]), and
+/// on macOS there is none.
 fn kit_program(kits: &Path, upscaler: Upscaler, program: &str) -> Option<PathBuf> {
-    // The kits are Windows programs: none is offered, or loaded, anywhere else.
-    if !cfg!(windows) {
-        return None;
-    }
     let id = upscaler.kit()?;
     let path = kits.join(id).join(program);
-    (sb4_hd::kit_fetched(kits, id) && path.is_file()).then_some(path)
+    (sb4_hd::upscaler_usable(kits, id) && path.is_file()).then_some(path)
 }
 
 /// The FidelityFX SDK's loader, where it was fetched.
@@ -41,9 +38,9 @@ pub(crate) fn dlss_program(kits: &Path) -> Option<PathBuf> {
 }
 
 /// The FidelityFX loader, where FSR 3 frame generation's program was fetched beside it (the
-/// loader finds it there).
+/// loader finds it there). Windows only: Linux's FSR is the upscaler alone.
 pub(crate) fn fsr_frame_generation(kits: &Path) -> Option<PathBuf> {
-    fsr_program(kits).filter(|_| sb4_hd::frame_generation_fetched(kits, "fsr"))
+    fsr_program(kits).filter(|_| cfg!(windows) && sb4_hd::frame_generation_fetched(kits, "fsr"))
 }
 
 /// The frame generation on offer with the kits in `kits`: those fetched with their frame
@@ -60,7 +57,7 @@ pub fn frame_generation_offered(kits: Option<&Path>) -> Vec<sb4_settings::FrameG
     offered
 }
 
-/// The upscalers on offer with the kits in `kits`: those fetched. Off always.
+/// The upscalers on offer with the kits in `kits`: those fetched, and Off always.
 pub fn offered(kits: Option<&Path>) -> Vec<Upscaler> {
     let mut offered = vec![Upscaler::Off];
     if let Some(kits) = kits {
@@ -100,9 +97,19 @@ impl Library {
         Ok(Library { handle: handle as usize, path: path.to_path_buf() })
     }
 
-    #[cfg(not(windows))]
+    /// Linux: loads the library at `path`; what it needs in turn is found beside it by its own
+    /// search path (`$ORIGIN`).
+    #[cfg(target_os = "linux")]
     pub(crate) fn open(path: &Path) -> Result<Library, String> {
-        Err(format!("{}: the kits are loaded on Windows only", path.display()))
+        // SAFETY: the kit's library, which runs no code of its own as it is loaded but its C++
+        // runtime's.
+        let library = unsafe { libloading::Library::new(path) }.map_err(|e| format!("{} could not be loaded ({e})", path.display()))?;
+        Ok(Library { handle: Box::into_raw(Box::new(library)) as usize, path: path.to_path_buf() })
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    pub(crate) fn open(path: &Path) -> Result<Library, String> {
+        Err(format!("{}: the kits are loaded on Windows and Linux only", path.display()))
     }
 
     /// The function `name`, as type `F` (a function pointer of the program's own signature).
@@ -120,7 +127,17 @@ impl Library {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    pub(crate) unsafe fn function<F: Copy>(&self, name: &CStr) -> Result<F, String> {
+        assert_eq!(size_of::<F>(), size_of::<usize>(), "a function pointer");
+        let library = unsafe { &*(self.handle as *const libloading::Library) };
+        match unsafe { library.get::<F>(name.to_bytes_with_nul()) } {
+            Ok(f) => Ok(*f),
+            Err(_) => Err(format!("{} has no function {}", self.path.display(), name.to_string_lossy())),
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(crate) unsafe fn function<F: Copy>(&self, name: &CStr) -> Result<F, String> {
         Err(format!("{} has no function {}", self.path.display(), name.to_string_lossy()))
     }
@@ -132,10 +149,38 @@ impl Drop for Library {
         unsafe {
             windows_sys::Win32::Foundation::FreeLibrary(self.handle as _);
         }
+        // SAFETY: made by `open` from a box, and let go of once.
+        #[cfg(target_os = "linux")]
+        drop(unsafe { Box::from_raw(self.handle as *mut libloading::Library) });
     }
 }
 
+/// A kit's wide character (C's `wchar_t`): UTF-16 on Windows, UTF-32 elsewhere.
+#[cfg(windows)]
+pub(crate) type WideChar = u16;
+#[cfg(not(windows))]
+pub(crate) type WideChar = u32;
+
+/// Wide text from a kit (FidelityFX's messages), up to its terminating zero.
+#[cfg(not(windows))]
+pub(crate) fn wide_text(text: *const u32) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    let mut out = String::new();
+    // Bounded, should a message not end.
+    for n in 0..4096 {
+        let c = unsafe { *text.add(n) };
+        if c == 0 {
+            break;
+        }
+        out.push(char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+    out
+}
+
 /// UTF-16 text from a kit (FidelityFX's messages), up to its terminating zero.
+#[cfg(windows)]
 pub(crate) fn wide_text(text: *const u16) -> String {
     if text.is_null() {
         return String::new();
@@ -152,19 +197,39 @@ pub(crate) fn wide_text(text: *const u16) -> String {
 mod tests {
     use super::*;
 
-    /// (macOS and Linux: the kits are Windows programs, so none is offered there, even one that
-    /// is there whole; see `kit_program`.)
+    /// macOS: the kits are Windows programs, so none is offered, even one that is there whole.
     #[test]
-    #[cfg(not(windows))]
-    fn no_kit_is_offered_off_windows() {
+    #[cfg(not(any(windows, target_os = "linux")))]
+    fn no_kit_is_offered_on_a_mac() {
         let kits = std::env::temp_dir().join(format!("sb4-render-kits-elsewhere-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&kits);
         std::fs::create_dir_all(kits.join("fsr")).unwrap();
         std::fs::write(kits.join("fsr").join(ffx::LOADER), b"").unwrap();
         std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
-        std::fs::write(kits.join("fsr").join(sb4_hd::frame_generation_program("fsr").unwrap()), b"").unwrap();
         assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off]);
         assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
+        let _ = std::fs::remove_dir_all(&kits);
+    }
+
+    /// Linux: FSR's upscaler with its Linux library, and no other kit, nor frame generation.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_fsrs_upscaler_is_offered_on_linux() {
+        let kits = std::env::temp_dir().join(format!("sb4-render-kits-linux-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&kits);
+        std::fs::create_dir_all(kits.join("fsr")).unwrap();
+        std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
+        std::fs::write(kits.join("fsr").join("amd_fidelityfx_loader_vk.dll"), b"").unwrap();
+        std::fs::write(kits.join("fsr").join(sb4_hd::frame_generation_program("fsr").unwrap()), b"").unwrap();
+        // The Windows kit alone: not here.
+        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off]);
+        std::fs::write(kits.join("fsr").join(ffx::LOADER), b"").unwrap();
+        assert_eq!(offered(Some(&kits)), vec![sb4_settings::Upscaler::Off, sb4_settings::Upscaler::Fsr]);
+        assert_eq!(frame_generation_offered(Some(&kits)), vec![sb4_settings::FrameGeneration::Off]);
+        std::fs::create_dir_all(kits.join("xess")).unwrap();
+        std::fs::write(kits.join("xess").join(sb4_hd::KIT_STAMP), b"").unwrap();
+        std::fs::write(kits.join("xess").join(xess::PROGRAM), b"").unwrap();
+        assert_eq!(offered(Some(&kits)).last(), Some(&sb4_settings::Upscaler::Fsr));
         let _ = std::fs::remove_dir_all(&kits);
     }
 
@@ -202,7 +267,10 @@ mod tests {
 
     #[test]
     fn a_kits_wide_text_is_read_to_its_end() {
+        #[cfg(windows)]
         let text: Vec<u16> = "FSR: hello".encode_utf16().chain([0, 65]).collect();
+        #[cfg(not(windows))]
+        let text: Vec<u32> = "FSR: hello".chars().map(u32::from).chain([0, 65]).collect();
         assert_eq!(wide_text(text.as_ptr()), "FSR: hello");
         assert_eq!(wide_text(std::ptr::null()), "");
     }

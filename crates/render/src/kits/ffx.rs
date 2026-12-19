@@ -15,12 +15,21 @@ use ash::vk::Handle;
 use std::ffi::c_void;
 
 /// The program the game loads; it loads the effects' own programs from its folder.
+#[cfg(windows)]
 pub(crate) const LOADER: &str = "amd_fidelityfx_loader_vk.dll";
+/// Linux: FidelityFX's API library with the FSR 3.1 upscaler, built from AMD's open-source SDK
+/// 1.1.4 (its last with Vulkan) as ported to Linux, the Vulkan backend beside it.
+#[cfg(not(windows))]
+pub(crate) const LOADER: &str = sb4_hd::FSR_LINUX_LIBRARY;
 
 const RETURN_OK: u32 = 0;
 
 // Descriptor types.
+#[cfg(windows)]
 const CREATE_BACKEND_VK: u64 = 0x0100_0003;
+/// (SDK 1.1.4's number, Linux's library being built from it.)
+#[cfg(not(windows))]
+const CREATE_BACKEND_VK: u64 = 0x0000_0003;
 const CREATE_UPSCALE: u64 = 0x0001_0000;
 const DISPATCH_UPSCALE: u64 = 0x0001_0001;
 const CONFIGURE_UPSCALE: u64 = 0x0001_0007;
@@ -106,7 +115,7 @@ struct Coords {
     y: f32,
 }
 
-type Message = unsafe extern "C" fn(kind: u32, text: *const u16);
+type Message = unsafe extern "C" fn(kind: u32, text: *const super::WideChar);
 
 #[repr(C)]
 struct CreateUpscale {
@@ -412,7 +421,7 @@ impl Image {
     }
 }
 
-unsafe extern "C" fn message(kind: u32, text: *const u16) {
+unsafe extern "C" fn message(kind: u32, text: *const super::WideChar) {
     let kind = if kind == 0 { "error" } else { "warning" };
     eprintln!("[render] FSR {kind}: {}", super::wide_text(text));
 }
@@ -478,7 +487,8 @@ impl Ffx {
             max_upscale_size: Dimensions { width: max_upscale.width, height: max_upscale.height },
             message: Some(message),
         };
-        create.header.next = &mut version.header;
+        // SDK 1.1.4 (Linux's) has no upscaler version to ask for: its FSR 3.1 is the one it has.
+        create.header.next = if cfg!(windows) { &mut version.header } else { version.header.next };
         let mut context: *mut c_void = std::ptr::null_mut();
         let code = unsafe { (self.create)(&mut context, &mut create.header, std::ptr::null()) };
         if code != RETURN_OK || context.is_null() {
@@ -934,8 +944,12 @@ mod tests {
         assert_eq!(size_of::<CreateUpscale>(), 16 + 4 + 8 + 8 + 4 + 8);
         assert_eq!(std::mem::offset_of!(CreateUpscale, message), 40);
         assert_eq!(size_of::<CreateBackendVk>(), 16 + 24);
-        // `FFX_API_MAKE_BACKEND_SUB_ID(FFX_API_BACKEND_ID_VK, 0x03)` and the effect's sub-ids.
+        // `FFX_API_MAKE_BACKEND_SUB_ID(FFX_API_BACKEND_ID_VK, 0x03)` and the effect's sub-ids
+        // (SDK 1.1.4, Linux's, numbers the backend 0x03 alone).
+        #[cfg(windows)]
         assert_eq!(CREATE_BACKEND_VK, (0x0100_0000 & 0xff00_0000) | (0x03 & !0xff00_0000));
+        #[cfg(not(windows))]
+        assert_eq!(CREATE_BACKEND_VK, 0x03);
         assert_eq!(DISPATCH_UPSCALE, (0x0001_0000 & 0x00ff_0000) | (0x01 & !0x00ff_0000));
     }
 

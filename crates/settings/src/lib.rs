@@ -19,7 +19,7 @@ pub use bindings::{
     PadKind, ParseBindError, Slot, VrInput, VrPad, Way, swap_face_buttons,
 };
 
-pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name};
+pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, LAUNCHER_PIPE, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name};
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -145,9 +145,10 @@ impl Settings {
             .filter(|v| !v.is_empty())
             .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
             .unwrap_or_else(|| PathBuf::from("."));
+        // (Windows' own variable, which Wine's and others' environments may carry on Linux.)
         #[cfg(not(target_os = "macos"))]
         let base = std::env::var_os("APPDATA")
-            .filter(|v| !v.is_empty())
+            .filter(|v| cfg!(windows) && !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| {
                 std::env::var_os("XDG_CONFIG_HOME")
@@ -476,7 +477,8 @@ impl AspectRatio {
             Self::Wide16x9 => "16:9",
             Self::Ultrawide21x9 => "21:9",
             Self::SuperUltrawide32x9 => "32:9",
-            Self::Custom => "Custom",
+            // ("Custom" is the graphics preset's alone.)
+            Self::Custom => "Other",
         }
     }
 }
@@ -815,7 +817,7 @@ impl FramerateCap {
         match self {
             Self::Uncapped => "Uncapped",
             Self::Monitor => "Monitor refresh",
-            Self::Custom => "Custom",
+            Self::Custom => "Other",
         }
     }
 }
@@ -994,11 +996,13 @@ impl Reflex {
 /// An upscaler that works over time: the game is drawn smaller than the window, and each picture
 /// shown is made from it and the pictures before, which the upscaler follows by the motion of
 /// what they show. Each comes from its maker's kit, fetched when the game is built and used only
-/// where it is there; it is the anti-aliasing while it is on.
+/// where it is there. It is the anti-aliasing while it is on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Upscaler {
-    /// AMD FidelityFX Super Resolution 3.1.
+    /// AMD FidelityFX Super Resolution 3.1. (Also what "temporal" reads as: a built-in upscaler
+    /// some versions had, which FSR took the place of.)
+    #[serde(alias = "temporal")]
     Fsr,
     /// Intel Xe Super Sampling.
     Xess,
@@ -1042,6 +1046,9 @@ pub enum UpscaleQuality {
     Balanced,
     Performance,
     UltraPerformance,
+    /// `upscale_scale` times the window's size, brought by the upscaler to the window's size:
+    /// from the window's own size down to a third of it ([`MAX_UPSCALE_RATIO`]).
+    Custom,
     /// Last, as serde wants it so: also what any word the file has here that is not known reads as.
     #[default]
     #[serde(other)]
@@ -1049,7 +1056,7 @@ pub enum UpscaleQuality {
 }
 
 impl UpscaleQuality {
-    pub const ALL: [Self; 5] = [Self::Native, Self::Quality, Self::Balanced, Self::Performance, Self::UltraPerformance];
+    pub const ALL: [Self; 6] = [Self::Native, Self::Quality, Self::Balanced, Self::Performance, Self::UltraPerformance, Self::Custom];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -1058,19 +1065,22 @@ impl UpscaleQuality {
             Self::Balanced => "Balanced",
             Self::Performance => "Performance",
             Self::UltraPerformance => "Ultra performance",
+            Self::Custom => "Your own",
         }
     }
 
     /// The window's picture's size over the size the game is drawn at, across and down: the
-    /// ratios both kits name their modes by.
-    pub fn ratio(self) -> f32 {
-        match self {
+    /// ratios both kits name their modes by. None for Custom, where `upscale_scale` says (see
+    /// [`GraphicsSettings::upscale_ratio`]).
+    pub fn ratio(self) -> Option<f32> {
+        Some(match self {
             Self::Native => 1.0,
             Self::Quality => 1.5,
             Self::Balanced => 1.7,
             Self::Performance => 2.0,
             Self::UltraPerformance => 3.0,
-        }
+            Self::Custom => return None,
+        })
     }
 }
 
@@ -1281,6 +1291,9 @@ pub struct GraphicsSettings {
     /// anti-aliasing: MSAA is left off.
     pub upscaler: Upscaler,
     pub upscale_quality: UpscaleQuality,
+    /// With `upscale_quality = "custom"`: the size the game is drawn at, as a share of the
+    /// window's (1/3 to 1).
+    pub upscale_scale: f32,
     /// Frame generation, where its kit is there and the upscaler is one it works with (see
     /// [`FrameGeneration::works_with`]); the game's own frame interpolation is off while it is.
     pub frame_generation: FrameGeneration,
@@ -1328,6 +1341,7 @@ impl Default for GraphicsSettings {
             reflex: Reflex::Off,
             upscaler: Upscaler::Off,
             upscale_quality: UpscaleQuality::Quality,
+            upscale_scale: 2.0 / 3.0,
             frame_generation: FrameGeneration::Off,
             anisotropy: 16,
             texture_filter: TextureFilter::Game,
@@ -1354,6 +1368,12 @@ impl GraphicsSettings {
         }
     }
 
+    /// The window's picture's size over the size an upscaler has the game drawn at: the
+    /// quality's, or with Custom `upscale_scale`'s, from 1 to [`MAX_UPSCALE_RATIO`].
+    pub fn upscale_ratio(&self) -> f32 {
+        upscale_ratio(self.upscale_quality, self.upscale_scale)
+    }
+
     /// The internal resolution as the renderer takes it: a multiple of the picture's size on
     /// screen, and for a named size the lines to draw the picture with in place of it.
     pub fn internal(&self) -> (f32, Option<u32>) {
@@ -1370,11 +1390,25 @@ impl GraphicsSettings {
             self.internal_scale = 1.0;
         }
         self.internal_scale = self.internal_scale.clamp(0.5, MAX_INTERNAL_SCALE);
+        if !self.upscale_scale.is_finite() {
+            self.upscale_scale = 2.0 / 3.0;
+        }
+        self.upscale_scale = self.upscale_scale.clamp(1.0 / MAX_UPSCALE_RATIO, 1.0);
         self.msaa = nearest_level(self.msaa, &MSAA_LEVELS);
         self.sharpening = self.sharpening.min(100);
         self.anisotropy = nearest_level(self.anisotropy, &ANISOTROPY_LEVELS);
         self.path_tracing_bounces = self.path_tracing_bounces.clamp(1, MAX_BOUNCES);
     }
+}
+
+/// The most an upscaler enlarges the picture by, across and down (the kits' Ultra performance).
+pub const MAX_UPSCALE_RATIO: f32 = 3.0;
+
+/// [`GraphicsSettings::upscale_ratio`], from the quality and, for Custom, the share of the
+/// window's size drawn.
+pub fn upscale_ratio(quality: UpscaleQuality, own_scale: f32) -> f32 {
+    let ratio = quality.ratio().unwrap_or(1.0 / own_scale.max(0.01));
+    if ratio.is_finite() { ratio.clamp(1.0, MAX_UPSCALE_RATIO) } else { 1.0 }
 }
 
 /// The largest allowed level that does not exceed `value`.
@@ -2293,6 +2327,7 @@ mod tests {
         assert_eq!(read("").upscale_quality, UpscaleQuality::Quality);
         assert_eq!(read("upscaler = \"fsr\"").upscaler, Upscaler::Fsr);
         assert_eq!(read("upscaler = \"dlss\"").upscaler, Upscaler::Dlss);
+        assert_eq!(read("upscaler = \"temporal\"").upscaler, Upscaler::Fsr, "the built-in one some versions had");
         assert_eq!(read("upscaler = \"metalfx\"").upscaler, Upscaler::Off, "one there is no kit for");
         assert_eq!(read("upscale_quality = \"ultra_performance\"").upscale_quality, UpscaleQuality::UltraPerformance);
         assert_eq!(read("upscale_quality = \"best\"").upscale_quality, UpscaleQuality::Quality);
@@ -2302,7 +2337,22 @@ mod tests {
             let back = Settings::from_toml(&s.to_toml().unwrap()).unwrap().graphics;
             assert_eq!((back.upscaler, back.upscale_quality), (upscaler, quality));
         }
-        assert!(UpscaleQuality::ALL.windows(2).all(|w| w[0].ratio() < w[1].ratio()), "listed from the finest");
+        assert!(UpscaleQuality::ALL[..5].windows(2).all(|w| w[0].ratio() < w[1].ratio()), "listed from the finest");
+        assert_eq!(UpscaleQuality::ALL.last(), Some(&UpscaleQuality::Custom), "then Custom");
+        assert_eq!(read("upscale_quality = \"custom\"").upscale_quality, UpscaleQuality::Custom);
+    }
+
+    #[test]
+    fn a_custom_upscale_is_its_own_share_within_the_upscalers_range() {
+        assert_eq!(upscale_ratio(UpscaleQuality::Quality, 0.5), 1.5, "a preset's own");
+        assert_eq!(upscale_ratio(UpscaleQuality::Custom, 0.5), 2.0);
+        assert_eq!(upscale_ratio(UpscaleQuality::Custom, 1.0), 1.0);
+        assert_eq!(upscale_ratio(UpscaleQuality::Custom, 0.1), MAX_UPSCALE_RATIO, "at most a third");
+        assert_eq!(upscale_ratio(UpscaleQuality::Custom, 2.0), 1.0, "at least the window's size");
+        let read = |text: &str| Settings::from_toml(&format!("[graphics]\nupscale_scale = {text}\n")).unwrap().graphics.upscale_scale;
+        assert_eq!(read("0.1"), 1.0 / MAX_UPSCALE_RATIO);
+        assert_eq!(read("5.0"), 1.0);
+        assert_eq!(Settings::default().graphics.upscale_scale, 2.0 / 3.0);
     }
 
     #[test]

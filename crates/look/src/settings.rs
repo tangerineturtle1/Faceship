@@ -255,8 +255,11 @@ pub struct Host<'a> {
 /// may be there once the game runs. An option whose kit is not there is not shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Kits {
-    /// NVIDIA Reflex Low Latency; on a Mac, its low latency mode (needs present wait).
+    /// NVIDIA Reflex Low Latency, or the game's own low latency in its place.
     pub reflex: bool,
+    /// Low latency is not NVIDIA's Reflex, so it has no boost: the game's own pacing on a Mac
+    /// (which needs present wait), AMD's Anti-Lag on Linux with another maker's card.
+    pub own_low_latency: bool,
     /// AMD FSR 3.1's kit was fetched.
     pub fsr: bool,
     /// Intel XeSS's kit was fetched.
@@ -723,6 +726,20 @@ pub fn adopt_monitor(display: &mut DisplaySettings, monitors: &[Monitor]) {
 }
 
 /// Index of the monitor the settings point at (see [`DisplaySettings::choose_monitor`]).
+/// "Off", "2x", "4x"...: the names of MSAA's and anisotropic filtering's levels.
+fn level_names(levels: &[u8]) -> Vec<String> {
+    levels.iter().map(|l| if *l <= 1 { "Off".to_string() } else { format!("{l}x") }).collect()
+}
+
+/// The size of the picture the game shows: a borderless window's monitor's, else the window's
+/// (or the screen mode's) as the Display page sets it.
+pub fn output_size(display: &DisplaySettings, monitors: &[Monitor]) -> (u32, u32) {
+    match monitors.get(monitor_index(display, monitors)) {
+        Some(monitor) if display.window_mode == WindowMode::Borderless => (monitor.current.width, monitor.current.height),
+        _ => (display.width, display.height),
+    }
+}
+
 pub fn monitor_index(display: &DisplaySettings, monitors: &[Monitor]) -> usize {
     let known: Vec<(&str, &str)> = monitors.iter().map(|m| (m.id.as_str(), m.device.as_str())).collect();
     display.choose_monitor(&known)
@@ -836,23 +853,15 @@ impl Pages<'_> {
         rows.fit_width(fitted);
         let top = rows.y;
 
-        rows.heading(ui, cx, "Window");
+        rows.heading(ui, cx, "Screen");
         let modes = &WindowMode::ALL;
         let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
         let current = modes.iter().position(|m| *m == self.settings.display.window_mode);
-        if let Some(i) =
-            page::choice_row(ui, cx, rows, "Window mode", "window_mode", &labels, current, true)
-        {
+        if let Some(i) = page::choice_row(ui, cx, rows, "Window mode", "window_mode", &labels, current, true) {
             self.settings.display.window_mode = modes[i];
         }
         let now = &self.settings.display;
-        host.next_start(
-            ui,
-            cx,
-            rows,
-            |r| r.display.window_mode != now.window_mode,
-            "The window mode changes the next time the game starts.",
-        );
+        host.next_start(ui, cx, rows, |r| r.display.window_mode != now.window_mode, "The window mode changes the next time the game starts.");
 
         if !host.monitors.is_empty() {
             let monitor_index = monitor_index(&self.settings.display, host.monitors);
@@ -860,26 +869,14 @@ impl Pages<'_> {
             let keys = rows.keys();
             let items: Vec<String> = host.monitors.iter().map(|m| m.label.clone()).collect();
             let label = items.get(monitor_index).cloned().unwrap_or_default();
-            if let Some(i) = self.dropdown(
-                ui,
-                cx,
-                control,
-                Id::new("monitor"),
-                &label,
-                items,
-                Some(monitor_index),
-                keys,
-            ) {
+            if let Some(i) = self.dropdown(ui, cx, control, Id::new("monitor"), &label, items, Some(monitor_index), keys) {
                 let monitor = host.monitors[i].clone();
                 let display = &mut self.settings.display;
                 display.monitor = i as u32;
                 display.monitor_name = monitor.device.clone();
                 display.monitor_id = monitor.id.clone();
                 // Keep the resolution if the new monitor has it; otherwise use its desktop mode.
-                if !monitor
-                    .resolutions()
-                    .contains(&(display.width, display.height))
-                {
+                if !monitor.resolutions().contains(&(display.width, display.height)) {
                     display.width = monitor.current.width;
                     display.height = monitor.current.height;
                 }
@@ -887,84 +884,39 @@ impl Pages<'_> {
                     display.refresh_rate = 0;
                 }
             }
-            // (In the game the monitor, the resolution and the refresh rate change at once.)
-            let chosen = self::monitor_index(&self.settings.display, host.monitors);
-
-            let monitor = host.monitors[chosen].clone();
-            let resolutions = monitor.resolutions();
-            let (width, height) = (self.settings.display.width, self.settings.display.height);
-            let control = rows.labeled(ui, cx, "Resolution", true);
-            let keys = rows.keys();
-            let name = |w: u32, h: u32| -> String {
-                if (w, h) == (monitor.current.width, monitor.current.height) {
-                    format!("{w} x {h}  (desktop)")
-                } else {
-                    format!("{w} x {h}")
+            // (In the game the monitor and its mode change at once.)
+            let monitor = host.monitors[self::monitor_index(&self.settings.display, host.monitors)].clone();
+            let desktop = (monitor.current.width, monitor.current.height);
+            match self.settings.display.window_mode {
+                // A window: one of the screen's sizes, or any other.
+                WindowMode::Windowed => self.window_size_rows(ui, cx, rows, &monitor),
+                // Fullscreen: the screen's mode, its size and refresh rate together.
+                WindowMode::Fullscreen => {
+                    let mut modes: Vec<(u32, u32, u32)> = Vec::new();
+                    for (w, h) in monitor.resolutions() {
+                        modes.push((w, h, 0));
+                        modes.extend(monitor.refresh_rates(w, h).into_iter().map(|hz| (w, h, hz)));
+                    }
+                    let name = |(w, h, hz): (u32, u32, u32)| match (hz, (w, h) == desktop) {
+                        (0, true) => format!("{w} x {h}  (desktop), its best rate"),
+                        (0, false) => format!("{w} x {h}, its best rate"),
+                        (hz, _) => format!("{w} x {h}  at {hz} Hz"),
+                    };
+                    let display = &self.settings.display;
+                    let now = (display.width, display.height, display.refresh_rate);
+                    let control = rows.labeled(ui, cx, "Screen mode", true);
+                    let keys = rows.keys();
+                    let items: Vec<String> = modes.iter().map(|m| name(*m)).collect();
+                    let selected = modes.iter().position(|m| *m == now);
+                    if let Some(i) = self.dropdown(ui, cx, control, Id::new("screen_mode"), &name(now), items, selected, keys) {
+                        let display = &mut self.settings.display;
+                        (display.width, display.height, display.refresh_rate) = modes[i];
+                    }
                 }
-            };
-            let items: Vec<String> = resolutions.iter().map(|&(w, h)| name(w, h)).collect();
-            let selected = resolutions.iter().position(|r| *r == (width, height));
-            if let Some(i) = self.dropdown(
-                ui,
-                cx,
-                control,
-                Id::new("resolution"),
-                &name(width, height),
-                items,
-                selected,
-                keys,
-            ) {
-                let (w, h) = resolutions[i];
-                let display = &mut self.settings.display;
-                display.width = w;
-                display.height = h;
-                if !monitor.refresh_rates(w, h).contains(&display.refresh_rate) {
-                    display.refresh_rate = 0;
+                // Borderless: the window is the monitor's size.
+                WindowMode::Borderless => {
+                    rows.note(ui, cx, &format!("The window covers the whole monitor: {} x {}.", desktop.0, desktop.1), color::FAINT);
                 }
-            }
-
-            // A window can be any size: the list above has the screen's own modes.
-            let windowed = self.settings.display.window_mode == WindowMode::Windowed;
-            let display = &mut self.settings.display;
-            let (mut w, mut h) = (display.width as f32, display.height as f32);
-            let most = (monitor.current.width.max(640) as f32, monitor.current.height.max(480) as f32);
-            page::slider_row(ui, cx, rows, "Window width", "window_width", &mut w, (320.0, most.0, 2.0, 16.0), |v| format!("{v:.0}"), windowed);
-            page::slider_row(ui, cx, rows, "Window height", "window_height", &mut h, (240.0, most.1, 2.0, 16.0), |v| format!("{v:.0}"), windowed);
-            if windowed && (w, h) != (display.width as f32, display.height as f32) {
-                (display.width, display.height) = (w.round() as u32, h.round() as u32);
-            }
-
-            // The refresh rate is for fullscreen, which sets the monitor's mode.
-            let rates =
-                monitor.refresh_rates(self.settings.display.width, self.settings.display.height);
-            let control = rows.labeled(ui, cx, "Refresh rate", true);
-            let keys = rows.keys();
-            let rate = self.settings.display.refresh_rate;
-            let rate_name = |hz: u32| {
-                if hz == 0 {
-                    "Automatic".to_string()
-                } else {
-                    format!("{hz} Hz")
-                }
-            };
-            let mut items = vec![rate_name(0)];
-            items.extend(rates.iter().map(|hz| rate_name(*hz)));
-            let selected = if rate == 0 {
-                Some(0)
-            } else {
-                rates.iter().position(|hz| *hz == rate).map(|i| i + 1)
-            };
-            if let Some(i) = self.dropdown(
-                ui,
-                cx,
-                control,
-                Id::new("refresh"),
-                &rate_name(rate),
-                items,
-                selected,
-                keys,
-            ) {
-                self.settings.display.refresh_rate = if i == 0 { 0 } else { rates[i - 1] };
             }
         }
 
@@ -981,63 +933,66 @@ impl Pages<'_> {
             self.settings.display.aspect_ratio = ratios[i];
         }
 
-        let custom = self.settings.display.aspect_ratio == AspectRatio::Custom;
-        let control = rows.labeled(ui, cx, "Custom ratio", custom);
-        let keys = rows.keys();
-        let half = (control.width() - 30.0 * s) * 0.5;
-        let left = Rect::from_min_size(control.min, vec2(half, control.height()));
-        let right = Rect::from_min_size(
-            pos2(control.right() - half, control.top()),
-            vec2(half, control.height()),
-        );
-        // For the keys: Left and Right change one of the two numbers, and Select goes to the other.
-        let side_id = Id::new("aspect_side");
-        let mut on_height = ui.data(|d| d.get_temp::<bool>(side_id)).unwrap_or(false);
-        if custom && let Some(k) = keys {
-            if k.select {
-                on_height = !on_height;
-                ui.data_mut(|d| d.insert_temp(side_id, on_height));
-                cx.sfx(Sfx::Select);
+        // Its own ratio, when that is the one chosen.
+        if self.settings.display.aspect_ratio == AspectRatio::Custom {
+            let custom = self.settings.display.aspect_ratio == AspectRatio::Custom;
+            let control = rows.labeled(ui, cx, "Ratio", custom);
+            let keys = rows.keys();
+            let half = (control.width() - 30.0 * s) * 0.5;
+            let left = Rect::from_min_size(control.min, vec2(half, control.height()));
+            let right = Rect::from_min_size(
+                pos2(control.right() - half, control.top()),
+                vec2(half, control.height()),
+            );
+            // For the keys: Left and Right change one of the two numbers, and Select goes to the other.
+            let side_id = Id::new("aspect_side");
+            let mut on_height = ui.data(|d| d.get_temp::<bool>(side_id)).unwrap_or(false);
+            if custom && let Some(k) = keys {
+                if k.select {
+                    on_height = !on_height;
+                    ui.data_mut(|d| d.insert_temp(side_id, on_height));
+                    cx.sfx(Sfx::Select);
+                }
+                let rect = if on_height { right } else { left };
+                cx.theme.outline(ui.painter(), rect, (2.0 * s).max(1.5), color::ACCENT);
             }
-            let rect = if on_height { right } else { left };
-            cx.theme.outline(ui.painter(), rect, (2.0 * s).max(1.5), color::ACCENT);
+            let keyed = if custom { key_step(keys) } else { 0 };
+            let display = &mut self.settings.display;
+            let step = widgets::stepper(
+                ui,
+                cx,
+                left,
+                Id::new("aspect_w"),
+                &format!("{:.0}", display.custom_aspect_width),
+                custom,
+            ) + if on_height { 0 } else { keyed };
+            display.custom_aspect_width = (display.custom_aspect_width + step as f32).clamp(1.0, 100.0);
+            widgets::centered_text(
+                ui,
+                cx,
+                Rect::from_min_max(
+                    pos2(left.right(), control.top()),
+                    pos2(right.left(), control.bottom()),
+                ),
+                ":",
+                TEXT * s,
+                if custom {
+                    color::TEXT
+                } else {
+                    fade(color::TEXT, 0.38)
+                },
+            );
+            let step = widgets::stepper(
+                ui,
+                cx,
+                right,
+                Id::new("aspect_h"),
+                &format!("{:.0}", display.custom_aspect_height),
+                custom,
+            ) + if on_height { keyed } else { 0 };
+            display.custom_aspect_height =
+                (display.custom_aspect_height + step as f32).clamp(1.0, 100.0);
         }
-        let keyed = if custom { key_step(keys) } else { 0 };
-        let display = &mut self.settings.display;
-        let step = widgets::stepper(
-            ui,
-            cx,
-            left,
-            Id::new("aspect_w"),
-            &format!("{:.0}", display.custom_aspect_width),
-            custom,
-        ) + if on_height { 0 } else { keyed };
-        display.custom_aspect_width = (display.custom_aspect_width + step as f32).clamp(1.0, 100.0);
-        widgets::centered_text(
-            ui,
-            cx,
-            Rect::from_min_max(
-                pos2(left.right(), control.top()),
-                pos2(right.left(), control.bottom()),
-            ),
-            ":",
-            TEXT * s,
-            if custom {
-                color::TEXT
-            } else {
-                fade(color::TEXT, 0.38)
-            },
-        );
-        let step = widgets::stepper(
-            ui,
-            cx,
-            right,
-            Id::new("aspect_h"),
-            &format!("{:.0}", display.custom_aspect_height),
-            custom,
-        ) + if on_height { keyed } else { 0 };
-        display.custom_aspect_height =
-            (display.custom_aspect_height + step as f32).clamp(1.0, 100.0);
         let now = &self.settings.display;
         host.next_start(
             ui,
@@ -1060,6 +1015,7 @@ impl Pages<'_> {
             self.settings.display.hud = places[i];
         }
         self.hdr_rows(ui, cx, rows, host);
+        self.frame_rate_rows(ui, cx, rows, host);
 
         if wide {
             let preview = Rect::from_min_size(
@@ -1080,9 +1036,141 @@ impl Pages<'_> {
         }
     }
 
-    /// The Display page's HDR part: the switch and what the picture is sent as, the brightness
-    /// settings, the way to the calibration, and what the picture is without HDR. The settings
-    /// can always be changed, HDR on or not, and are kept for when it is.
+    /// The Display page's window size, for a window: one of the screen's own sizes, or "Other
+    /// size", which shows its width and height to set freely.
+    fn window_size_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, monitor: &Monitor) {
+        let desktop = (monitor.current.width, monitor.current.height);
+        let sizes: Vec<(u32, u32)> = monitor.resolutions().into_iter().filter(|&(w, h)| w <= desktop.0 && h <= desktop.1).collect();
+        let other_id = Id::new("window_other_size");
+        let display = &self.settings.display;
+        let now = (display.width, display.height);
+        let other = ui.data(|d| d.get_temp::<bool>(other_id)).unwrap_or(false) || !sizes.contains(&now);
+        let name = |(w, h): (u32, u32)| if (w, h) == desktop { format!("{w} x {h}  (desktop)") } else { format!("{w} x {h}") };
+        let control = rows.labeled(ui, cx, "Window size", true);
+        let keys = rows.keys();
+        let mut items: Vec<String> = sizes.iter().map(|s| name(*s)).collect();
+        items.push("Other size".to_string());
+        let selected = if other { Some(sizes.len()) } else { sizes.iter().position(|s| *s == now) };
+        let label = if other { "Other size".to_string() } else { name(now) };
+        if let Some(i) = self.dropdown(ui, cx, control, Id::new("resolution"), &label, items, selected, keys) {
+            let chose_other = i == sizes.len();
+            ui.data_mut(|d| d.insert_temp(other_id, chose_other));
+            if let Some(&(w, h)) = sizes.get(i) {
+                (self.settings.display.width, self.settings.display.height) = (w, h);
+            }
+        }
+        if other {
+            let display = &mut self.settings.display;
+            let (mut w, mut h) = (display.width as f32, display.height as f32);
+            let most = (desktop.0.max(640) as f32, desktop.1.max(480) as f32);
+            page::slider_row(ui, cx, rows, "Window width", "window_width", &mut w, (320.0, most.0, 2.0, 16.0), |v| format!("{v:.0}"), true);
+            page::slider_row(ui, cx, rows, "Window height", "window_height", &mut h, (240.0, most.1, 2.0, 16.0), |v| format!("{v:.0}"), true);
+            if (w, h) != (display.width as f32, display.height as f32) {
+                (display.width, display.height) = (w.round() as u32, h.round() as u32);
+            }
+        }
+    }
+
+    /// The Display page's Frame rate part: how often frames reach the screen, and the counter
+    /// that shows it.
+    fn frame_rate_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
+        let s = cx.s;
+        let graphics = &mut self.settings.graphics;
+        rows.space(4.0);
+        rows.heading(ui, cx, "Frame rate");
+        let caps = FramerateCap::ALL;
+        let labels: Vec<&str> = caps.iter().map(|c| c.label()).collect();
+        let current = caps.iter().position(|c| *c == graphics.framerate_cap);
+        if let Some(i) =
+            page::choice_row(ui, cx, rows, "Frame rate cap", "fps_cap", &labels, current, true)
+        {
+            graphics.framerate_cap = caps[i];
+        }
+
+        // Its own cap, when that is the one chosen.
+        if graphics.framerate_cap == FramerateCap::Custom {
+            let control = rows.labeled(ui, cx, "Frames a second", true);
+            let keys = rows.keys();
+            let field = Rect::from_min_size(control.min, vec2(control.width().min(260.0 * s), control.height()));
+            let step = widgets::stepper(ui, cx, field, Id::new("fps_custom"), &format!("{} fps", graphics.framerate_custom), true) + key_step(keys);
+            graphics.framerate_custom = (graphics.framerate_custom as i32 + step * 5).clamp(20, 1000) as u32;
+        }
+
+        let modes = Vsync::ALL;
+        let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
+        let current = modes.iter().position(|m| *m == graphics.vsync);
+        if let Some(i) = page::choice_row(ui, cx, rows, "VSync", "vsync", &labels, current, true) {
+            graphics.vsync = modes[i];
+        }
+        if graphics.vsync == Vsync::Half {
+            rows.note(ui, cx, "A frame for every second refresh of the screen: half its rate, evenly.", color::FAINT);
+        }
+        page::switch_row(
+            ui,
+            cx,
+            rows,
+            "Frame interpolation",
+            "interpolation",
+            &mut graphics.frame_interpolation,
+        );
+        rows.note(
+            ui,
+            cx,
+            "The game ticks 60 times a second; interpolation draws the frames in between.",
+            color::FAINT,
+        );
+
+        if host.kits.reflex {
+            // Low latency that is not NVIDIA's (the Mac's own pacing, AMD's Anti-Lag) has no boost.
+            let own = host.kits.own_low_latency;
+            let modes: &[Reflex] = if own { &Reflex::ALL[..2] } else { &Reflex::ALL };
+            let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
+            let shown = if own && graphics.reflex == Reflex::Boost { Reflex::On } else { graphics.reflex };
+            let current = modes.iter().position(|m| *m == shown);
+            let (name, note) = if own && !cfg!(target_os = "macos") {
+                (
+                    "Low latency",
+                    "AMD Anti-Lag: the driver starts each frame just in time for the graphics card, so what you do shows sooner.",
+                )
+            } else if own {
+                (
+                    "Low latency",
+                    "Keeps the fewest frames queued and starts each just in time for the screen, so what you do shows sooner. With VSync off, one frame at most is kept ahead. It needs a MoltenVK that can wait for a present, as recent ones can.",
+                )
+            } else {
+                ("Low latency (Reflex)", "NVIDIA Reflex: frames start just in time for the graphics card, so none wait in a queue.")
+            };
+            if let Some(i) = page::choice_row(ui, cx, rows, name, "reflex", &labels, current, true) {
+                graphics.reflex = modes[i];
+            }
+            rows.note(ui, cx, note, color::FAINT);
+        }
+
+        let overlays = PerformanceOverlay::ALL;
+        let labels: Vec<&str> = overlays.iter().map(|o| o.label()).collect();
+        let current = overlays.iter().position(|o| *o == graphics.performance_overlay);
+        if let Some(i) = page::choice_row(
+            ui,
+            cx,
+            rows,
+            "FPS counter",
+            "performance_overlay",
+            &labels,
+            current,
+            true,
+        ) {
+            graphics.performance_overlay = overlays[i];
+        }
+        rows.note(
+            ui,
+            cx,
+            "Dev adds frame times, 1% lows, a graph, and CPU, GPU and memory use. F3 switches in game.",
+            color::FAINT,
+        );
+    }
+
+    /// The Display page's HDR part: the switch, and with HDR on what the picture is sent as, the
+    /// brightness settings and the way to the calibration; with it off, the colour depth.
     fn hdr_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
         let s = cx.s;
         rows.space(4.0);
@@ -1092,7 +1180,7 @@ impl Pages<'_> {
             // A Mac's screen that cannot show HDR has the game draw in SDR whatever is set, so
             // nothing is offered.
             rows.note(ui, cx, crate::hdr::why_not(screen).unwrap_or_default(), color::FAINT);
-            self.color_depth_rows(ui, cx, rows, host, true);
+            self.color_depth_rows(ui, cx, rows, host);
             return;
         }
         let display = &mut self.settings.display;
@@ -1101,9 +1189,14 @@ impl Pages<'_> {
         match (on, crate::hdr::why_not(screen)) {
             (true, Some(why)) => rows.note(ui, cx, why, color::WARN),
             (true, None) => rows.note(ui, cx, "The world's brightest light goes past white, up to the max brightness. The HUD and menus stay at paper white.", color::FAINT),
-            (false, _) => rows.note(ui, cx, "The picture is shown as an ordinary screen shows it. The settings below are kept for when HDR is on.", color::FAINT),
+            (false, _) => rows.note(ui, cx, "The picture is shown as an ordinary screen shows it.", color::FAINT),
         }
         host.next_start(ui, cx, rows, |r| r.display.hdr != on, "HDR changes the next time the game starts.");
+        // Off, only what the picture is without it; HDR's own settings are kept for when it is on.
+        if !on {
+            self.color_depth_rows(ui, cx, rows, host);
+            return;
+        }
         if cfg!(target_os = "macos") {
             // A Mac has the one format, which its brightness setting works with.
             rows.note(
@@ -1156,18 +1249,15 @@ impl Pages<'_> {
         if host.running.is_some() && !host.hdr_active {
             rows.note(ui, cx, "The game is not showing HDR now: the test pictures show their true brightness once it does.", color::FAINT);
         }
-
-        self.color_depth_rows(ui, cx, rows, host, !on);
     }
 
-    /// The Display page's colour depth row, which is for the picture without HDR: `enabled`
-    /// while that is what is shown.
-    fn color_depth_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host, enabled: bool) {
+    /// The Display page's colour depth row, for the picture without HDR.
+    fn color_depth_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
         let display = &mut self.settings.display;
         let depths = ColorDepth::ALL;
         let labels: Vec<&str> = depths.iter().map(|d| d.label()).collect();
         let current = depths.iter().position(|d| *d == display.color_depth);
-        if let Some(i) = page::choice_row(ui, cx, rows, "Colour without HDR", "color_depth", &labels, current, enabled) {
+        if let Some(i) = page::choice_row(ui, cx, rows, "Colour depth", "color_depth", &labels, current, true) {
             display.color_depth = depths[i];
         }
         let depth = display.color_depth;
@@ -1294,108 +1384,11 @@ impl Pages<'_> {
     // -----------------------------------------------------------------------------------------
 
     pub fn graphics(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
-        let s = cx.s;
-        let (width, height) = (self.settings.display.width, self.settings.display.height);
-        let graphics = &mut self.settings.graphics;
+        let output = output_size(&self.settings.display, host.monitors);
 
-        rows.heading(ui, cx, "Frame rate");
-        let caps = FramerateCap::ALL;
-        let labels: Vec<&str> = caps.iter().map(|c| c.label()).collect();
-        let current = caps.iter().position(|c| *c == graphics.framerate_cap);
-        if let Some(i) =
-            page::choice_row(ui, cx, rows, "Frame rate cap", "fps_cap", &labels, current, true)
-        {
-            graphics.framerate_cap = caps[i];
-        }
-
-        let custom = graphics.framerate_cap == FramerateCap::Custom;
-        let control = rows.labeled(ui, cx, "Custom cap", custom);
-        let keys = rows.keys();
-        let field = Rect::from_min_size(
-            control.min,
-            vec2(control.width().min(260.0 * s), control.height()),
-        );
-        let step = widgets::stepper(
-            ui,
-            cx,
-            field,
-            Id::new("fps_custom"),
-            &format!("{} fps", graphics.framerate_custom),
-            custom,
-        ) + if custom { key_step(keys) } else { 0 };
-        graphics.framerate_custom =
-            (graphics.framerate_custom as i32 + step * 5).clamp(20, 1000) as u32;
-
-        let modes = Vsync::ALL;
-        let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
-        let current = modes.iter().position(|m| *m == graphics.vsync);
-        if let Some(i) = page::choice_row(ui, cx, rows, "VSync", "vsync", &labels, current, true) {
-            graphics.vsync = modes[i];
-        }
-        if graphics.vsync == Vsync::Half {
-            rows.note(ui, cx, "A frame for every second refresh of the screen: half its rate, evenly.", color::FAINT);
-        }
-        page::switch_row(
-            ui,
-            cx,
-            rows,
-            "Frame interpolation",
-            "interpolation",
-            &mut graphics.frame_interpolation,
-        );
-        rows.note(
-            ui,
-            cx,
-            "The game ticks 60 times a second; interpolation draws the frames in between.",
-            color::FAINT,
-        );
-
-        if host.kits.reflex {
-            // On a Mac it is the game's own pacing, not NVIDIA's, which has no boost to offer.
-            let mac = cfg!(target_os = "macos");
-            let modes: &[Reflex] = if mac { &Reflex::ALL[..2] } else { &Reflex::ALL };
-            let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
-            let shown = if mac && graphics.reflex == Reflex::Boost { Reflex::On } else { graphics.reflex };
-            let current = modes.iter().position(|m| *m == shown);
-            let (name, note) = if mac {
-                (
-                    "Low latency",
-                    "Keeps the fewest frames queued and starts each just in time for the screen, so what you do shows sooner. With VSync off, one frame at most is kept ahead. It needs a MoltenVK that can wait for a present, as recent ones can.",
-                )
-            } else {
-                ("Low latency (Reflex)", "NVIDIA Reflex: frames start just in time for the graphics card, so none wait in a queue.")
-            };
-            if let Some(i) = page::choice_row(ui, cx, rows, name, "reflex", &labels, current, true) {
-                graphics.reflex = modes[i];
-            }
-            rows.note(ui, cx, note, color::FAINT);
-        }
-
-        let overlays = PerformanceOverlay::ALL;
-        let labels: Vec<&str> = overlays.iter().map(|o| o.label()).collect();
-        let current = overlays.iter().position(|o| *o == graphics.performance_overlay);
-        if let Some(i) = page::choice_row(
-            ui,
-            cx,
-            rows,
-            "FPS counter",
-            "performance_overlay",
-            &labels,
-            current,
-            true,
-        ) {
-            graphics.performance_overlay = overlays[i];
-        }
-        rows.note(
-            ui,
-            cx,
-            "Dev adds frame times, 1% lows, a graph, and CPU, GPU and memory use. F3 switches in game.",
-            color::FAINT,
-        );
-
-        rows.space(8.0);
         rows.heading(ui, cx, "Quality");
         // A preset is the settings it sets: any other mix of them is "custom".
+        let graphics = &mut self.settings.graphics;
         let presets = Preset::ALL;
         let mut labels: Vec<&str> = presets.iter().map(|p| p.label()).collect();
         labels.push("Custom");
@@ -1407,167 +1400,23 @@ impl Pages<'_> {
         }
         rows.note(ui, cx, "Sets the resolution, anti-aliasing, filtering and HD textures below together.", color::FAINT);
 
-        // An upscaler, where its kit was fetched (and the one chosen, so that it can be put
-        // back to Off). While it is on it sets the resolution and is the anti-aliasing.
-        let upscalers: Vec<Upscaler> = Upscaler::ALL.into_iter().filter(|u| host.kits.offers(*u) || *u == graphics.upscaler).collect();
-        let upscaling = graphics.upscaler != Upscaler::Off;
-        if upscalers.len() > 1 {
-            let labels: Vec<&str> = upscalers.iter().map(|u| u.label()).collect();
-            let current = upscalers.iter().position(|u| *u == graphics.upscaler);
-            if let Some(i) = page::choice_row(ui, cx, rows, "Upscaler", "upscaler", &labels, current, true) {
-                graphics.upscaler = upscalers[i];
-            }
-            let qualities = UpscaleQuality::ALL;
-            let control = rows.labeled(ui, cx, "Upscaler quality", upscaling);
-            let keys = rows.keys();
-            let items: Vec<String> = qualities.iter().map(|q| q.label().to_string()).collect();
-            let selected = qualities.iter().position(|q| *q == graphics.upscale_quality);
-            let label = graphics.upscale_quality.label();
-            if let Some(i) = self.dropdown(ui, cx, control, Id::new("upscale_quality"), label, items, selected, keys) {
-                self.settings.graphics.upscale_quality = qualities[i];
-            }
-            let graphics = &self.settings.graphics;
-            let note = if !host.kits.offers(graphics.upscaler) && !cfg!(windows) {
-                "The upscalers' kits are Windows programs: here the game is drawn without one."
-            } else if !host.kits.offers(graphics.upscaler) {
-                match graphics.upscaler {
-                    Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
-                    Upscaler::Dlss => "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
-                    _ => "Its kit was not fetched (`sb4 build --fsr` fetches it): drawn without it.",
-                }
-            } else if upscaling {
-                "The upscaler sets the resolution and is the anti-aliasing while it is on."
-            } else {
-                "Draws the game smaller and builds the picture from it and the ones before."
-            };
-            rows.note(ui, cx, note, color::FAINT);
-            if let Some(note) = host.kits.upscaler_note(graphics.upscaler) {
-                rows.note(ui, cx, note, color::FAINT);
-            }
-            // Its quality changes at once in the game; the upscaler itself, at the next start.
-            let upscaler = graphics.upscaler;
-            host.next_start(ui, cx, rows, |r| r.graphics.upscaler != upscaler, "The upscaler changes the next time the game starts.");
+        rows.space(8.0);
+        rows.heading(ui, cx, "Resolution and smoothing");
+        self.resolution_rows(ui, cx, rows, host, output);
 
-            // Frame generation, where a kit came with it (and the one chosen, to put it back
-            // to Off): with an upscaler it goes with, as it uses what the upscaler is given.
-            let generations: Vec<FrameGeneration> =
-                FrameGeneration::ALL.into_iter().filter(|g| host.kits.offers_frame_generation(*g) || *g == graphics.frame_generation).collect();
-            if generations.len() > 1 {
-                let graphics = &mut self.settings.graphics;
-                let labels: Vec<&str> = generations.iter().map(|g| g.label()).collect();
-                let current = generations.iter().position(|g| *g == graphics.frame_generation);
-                if let Some(i) = page::choice_row(ui, cx, rows, "Frame generation", "frame_generation", &labels, current, upscaling) {
-                    graphics.frame_generation = generations[i];
-                }
-                rows.note(ui, cx, frame_generation_note(graphics, &host.kits), color::FAINT);
-                let generation = graphics.frame_generation;
-                host.next_start(ui, cx, rows, |r| r.graphics.frame_generation != generation, "Frame generation changes the next time the game starts.");
-            }
-        }
-        let graphics = &self.settings.graphics;
-        let upscaling = upscaling && host.kits.offers(graphics.upscaler);
-
-        let sizes = InternalResolution::ALL;
-        let aspect = width as f32 / height.max(1) as f32;
-        let size_name = |r: InternalResolution| match r.lines() {
-            Some(lines) => format!("{}  ({} x {lines})", r.label(), (lines as f32 * aspect).round() as u32),
-            None => r.label().to_string(),
-        };
-        let control = rows.labeled(ui, cx, "Internal resolution", !upscaling);
-        let keys = rows.keys();
-        let items: Vec<String> = sizes.iter().map(|r| size_name(*r)).collect();
-        let selected = sizes.iter().position(|r| *r == self.settings.graphics.internal_resolution);
-        let label = size_name(self.settings.graphics.internal_resolution);
-        if let Some(i) = self.dropdown(ui, cx, control, Id::new("internal_resolution"), &label, items, selected, keys) {
-            self.settings.graphics.internal_resolution = sizes[i];
-        }
+        rows.space(8.0);
+        rows.heading(ui, cx, "Textures");
         let graphics = &mut self.settings.graphics;
-        page::slider_row(
-            ui,
-            cx,
-            rows,
-            "Resolution multiple",
-            "internal_scale",
-            &mut graphics.internal_scale,
-            (0.5, sb4_settings::MAX_INTERNAL_SCALE, 0.25, 0.25),
-            |v| {
-                format!(
-                    "{v:.2}x  ({} x {})",
-                    (width as f32 * v).min(LARGEST_PICTURE).round() as u32,
-                    (height as f32 * v).min(LARGEST_PICTURE).round() as u32
-                )
-            },
-            graphics.internal_resolution == InternalResolution::Scale && !upscaling,
-        );
-
-        let level_names = |levels: &[u8]| -> Vec<String> {
-            levels
-                .iter()
-                .map(|l| {
-                    if *l <= 1 {
-                        "Off".to_string()
-                    } else {
-                        format!("{l}x")
-                    }
-                })
-                .collect()
-        };
-        let names = level_names(&MSAA_LEVELS);
-        let labels: Vec<&str> = names.iter().map(String::as_str).collect();
-        let current = MSAA_LEVELS.iter().position(|l| *l == graphics.msaa);
-        if let Some(i) =
-            page::choice_row(ui, cx, rows, "Anti-aliasing (MSAA)", "msaa", &labels, current, !upscaling)
-        {
-            graphics.msaa = MSAA_LEVELS[i];
-        }
-        let msaa = graphics.msaa;
-        host.next_start(
-            ui,
-            cx,
-            rows,
-            |r| r.graphics.msaa != msaa,
-            "Anti-aliasing changes the next time the game starts.",
-        );
-
-        let mut sharpening = graphics.sharpening as f32;
-        page::slider_row(ui, cx, rows, "Sharpening", "sharpening", &mut sharpening, (0.0, 100.0, 5.0, 5.0), |v| format!("{v:.0}%"), true);
-        if sharpening != graphics.sharpening as f32 {
-            graphics.sharpening = sharpening.round() as u32;
-        }
-        page::switch_row(ui, cx, rows, "Console line blending", "console_line_blend", &mut graphics.console_line_blend);
-        rows.note(ui, cx, "Blends each line with the one above, as the console's own picture is: softer.", color::FAINT);
-
         let names = level_names(&ANISOTROPY_LEVELS);
         let labels: Vec<&str> = names.iter().map(String::as_str).collect();
-        let current = ANISOTROPY_LEVELS
-            .iter()
-            .position(|l| *l == graphics.anisotropy);
-        if let Some(i) = page::choice_row(
-            ui,
-            cx,
-            rows,
-            "Anisotropic filtering",
-            "anisotropy",
-            &labels,
-            current,
-            true,
-        ) {
+        let current = ANISOTROPY_LEVELS.iter().position(|l| *l == graphics.anisotropy);
+        if let Some(i) = page::choice_row(ui, cx, rows, "Anisotropic filtering", "anisotropy", &labels, current, true) {
             graphics.anisotropy = ANISOTROPY_LEVELS[i];
         }
-
         let filters = TextureFilter::ALL;
         let labels: Vec<&str> = filters.iter().map(|f| f.label()).collect();
         let current = filters.iter().position(|f| *f == graphics.texture_filter);
-        if let Some(i) = page::choice_row(
-            ui,
-            cx,
-            rows,
-            "Texture filtering",
-            "texture_filter",
-            &labels,
-            current,
-            true,
-        ) {
+        if let Some(i) = page::choice_row(ui, cx, rows, "Texture filtering", "texture_filter", &labels, current, true) {
             graphics.texture_filter = filters[i];
         }
         page::switch_row(ui, cx, rows, "HD textures", "hd_textures", &mut graphics.hd_textures);
@@ -1580,14 +1429,13 @@ impl Pages<'_> {
         // A game started with them switches them off and on again at once; one started
         // without them reads the pack the next time it starts.
         let hd = graphics.hd_textures;
-        host.next_start(
-            ui,
-            cx,
-            rows,
-            |r| hd && !r.graphics.hd_textures,
-            "HD textures come on the next time the game starts.",
-        );
+        host.next_start(ui, cx, rows, |r| hd && !r.graphics.hd_textures, "HD textures come on the next time the game starts.");
+        self.texture_pack_rows(ui, cx, rows, host);
+        self.lighting_rows(ui, cx, rows, host);
+
         // The graphics card: the fastest kind by itself, or one chosen by name.
+        rows.space(8.0);
+        rows.heading(ui, cx, "Graphics card");
         if !host.gpus.is_empty() {
             let control = rows.labeled(ui, cx, "Graphics card", true);
             let keys = rows.keys();
@@ -1602,22 +1450,171 @@ impl Pages<'_> {
             let gpu = self.settings.graphics.gpu.clone();
             host.next_start(ui, cx, rows, |r| r.graphics.gpu != gpu, "The graphics card changes the next time the game starts.");
         }
-        rows.note(
-            ui,
-            cx,
-            "The game draws with Vulkan on PC.",
-            color::FAINT,
-        );
-        self.lighting_rows(ui, cx, rows, host);
-        self.texture_pack_rows(ui, cx, rows, host);
+        rows.note(ui, cx, "The game draws with Vulkan on PC.", color::FAINT);
+    }
+
+    /// The Graphics page's Resolution and smoothing rows: the upscaler, the size the game is drawn
+    /// at (with an upscaler, as its share of the `output`; without, as a multiple of it), the
+    /// anti-aliasing where it is not the upscaler's, sharpening and frame generation. Each row
+    /// changes what it says and nothing else; one that does not apply now is not shown.
+    fn resolution_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host, (width, height): (u32, u32)) {
+        let sized = |share: f32| ((width as f32 * share).min(LARGEST_PICTURE).round() as u32, (height as f32 * share).min(LARGEST_PICTURE).round() as u32);
+
+        // An upscaler, where its kit was fetched (and the one chosen, so that it can be put
+        // back to Off).
+        let graphics = &self.settings.graphics;
+        let upscalers: Vec<Upscaler> = Upscaler::ALL.into_iter().filter(|u| host.kits.offers(*u) || *u == graphics.upscaler).collect();
+        if upscalers.len() > 1 {
+            let labels: Vec<&str> = upscalers.iter().map(|u| u.label()).collect();
+            let current = upscalers.iter().position(|u| *u == graphics.upscaler);
+            // (Side by side while they fit; four, with all three kits, as a list.)
+            let picked = if upscalers.len() <= 3 {
+                page::choice_row(ui, cx, rows, "Upscaler", "upscaler", &labels, current, true)
+            } else {
+                let control = rows.labeled(ui, cx, "Upscaler", true);
+                let keys = rows.keys();
+                let label = graphics.upscaler.label();
+                let items: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
+                self.dropdown(ui, cx, control, Id::new("upscaler"), label, items, current, keys)
+            };
+            if let Some(i) = picked {
+                self.settings.graphics.upscaler = upscalers[i];
+            }
+        }
+        let graphics = &self.settings.graphics;
+        let chosen = graphics.upscaler;
+        let upscaling = chosen != Upscaler::Off && host.kits.offers(chosen);
+        let note = if chosen == Upscaler::Fsr && !host.kits.offers(chosen) && cfg!(target_os = "linux") {
+            Some("FSR's Linux library is not there: drawn without it.")
+        } else if chosen != Upscaler::Off && !host.kits.offers(chosen) && !cfg!(windows) {
+            Some("The upscalers' kits are Windows programs: here the game is drawn without one.")
+        } else if chosen != Upscaler::Off && !host.kits.offers(chosen) {
+            Some(match chosen {
+                Upscaler::Xess => "Its kit was not fetched (`sb4 build --xess` fetches it): drawn without it.",
+                Upscaler::Dlss => "Its kit was not fetched (`sb4 build --dlss` fetches it): drawn without it.",
+                _ => "Its kit was not fetched (`sb4 build --fsr` fetches it): drawn without it.",
+            })
+        } else if upscaling {
+            Some("The game is drawn smaller and the upscaler builds the window's picture from it and the ones before. It is the anti-aliasing too.")
+        } else if upscalers.len() > 1 {
+            Some("Draws the game smaller and builds the picture from it and the ones before.")
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            rows.note(ui, cx, note, color::FAINT);
+        }
+        if let Some(note) = host.kits.upscaler_note(chosen) {
+            rows.note(ui, cx, note, color::FAINT);
+        }
+        // Its size changes at once in the game; the upscaler itself, at the next start.
+        host.next_start(ui, cx, rows, |r| r.graphics.upscaler != chosen, "The upscaler changes the next time the game starts.");
+
+        if upscaling {
+            // The size drawn, as a share of the window's: the kits' own steps, or the player's.
+            let qualities = UpscaleQuality::ALL;
+            let own = graphics.upscale_scale;
+            let share = |q: UpscaleQuality| q.ratio().map_or(own, |r| 1.0 / r);
+            let item = |q: UpscaleQuality| {
+                let (w, h) = sized(share(q));
+                format!("{}  {:.0}%  ({w} x {h})", q.label(), share(q) * 100.0)
+            };
+            let control = rows.labeled(ui, cx, "Render resolution", true);
+            let keys = rows.keys();
+            let items: Vec<String> = qualities.iter().map(|q| item(*q)).collect();
+            let selected = qualities.iter().position(|q| *q == graphics.upscale_quality);
+            let label = item(graphics.upscale_quality);
+            if let Some(i) = self.dropdown(ui, cx, control, Id::new("render_resolution"), &label, items, selected, keys) {
+                self.settings.graphics.upscale_quality = qualities[i];
+            }
+            let graphics = &mut self.settings.graphics;
+            if graphics.upscale_quality == UpscaleQuality::Custom {
+                page::slider_row(
+                    ui,
+                    cx,
+                    rows,
+                    "Your own size",
+                    "upscale_scale",
+                    &mut graphics.upscale_scale,
+                    (1.0 / sb4_settings::MAX_UPSCALE_RATIO, 1.0, 0.01, 0.05),
+                    |v| {
+                        let (w, h) = sized(v);
+                        format!("{:.0}%  ({w} x {h})", v * 100.0)
+                    },
+                    true,
+                );
+            }
+            let (w, h) = sized(share(graphics.upscale_quality));
+            rows.note(ui, cx, &format!("Drawn at {w} x {h}, shown at {width} x {height}."), color::FAINT);
+        } else {
+            // The size drawn, as a multiple of the window's. (A size named in a file from before,
+            // such as 720p, is shown as the multiple it is now, and kept until the slider moves.)
+            let graphics = &mut self.settings.graphics;
+            let mut multiple = match graphics.internal_resolution {
+                InternalResolution::Scale => graphics.internal_scale,
+                InternalResolution::Auto => 1.0,
+                named => named.lines().map_or(1.0, |lines| lines as f32 / height.max(1) as f32),
+            };
+            let before = multiple;
+            page::slider_row(
+                ui,
+                cx,
+                rows,
+                "Render resolution",
+                "internal_scale",
+                &mut multiple,
+                (0.5, sb4_settings::MAX_INTERNAL_SCALE, 0.25, 0.25),
+                |v| {
+                    let (w, h) = sized(v);
+                    format!("{:.0}%  ({w} x {h})", v * 100.0)
+                },
+                true,
+            );
+            if multiple != before {
+                graphics.internal_resolution = InternalResolution::Scale;
+                graphics.internal_scale = multiple;
+            }
+            rows.note(ui, cx, "Above 100% the game is drawn larger than the window and shrunk to it: finer, and slower.", color::FAINT);
+
+            let names = level_names(&MSAA_LEVELS);
+            let labels: Vec<&str> = names.iter().map(String::as_str).collect();
+            let current = MSAA_LEVELS.iter().position(|l| *l == graphics.msaa);
+            if let Some(i) = page::choice_row(ui, cx, rows, "Anti-aliasing (MSAA)", "msaa", &labels, current, true) {
+                graphics.msaa = MSAA_LEVELS[i];
+            }
+            let msaa = graphics.msaa;
+            host.next_start(ui, cx, rows, |r| r.graphics.msaa != msaa, "Anti-aliasing changes the next time the game starts.");
+        }
+
+        let graphics = &mut self.settings.graphics;
+        let mut sharpening = graphics.sharpening as f32;
+        page::slider_row(ui, cx, rows, "Sharpening", "sharpening", &mut sharpening, (0.0, 100.0, 5.0, 5.0), |v| format!("{v:.0}%"), true);
+        if sharpening != graphics.sharpening as f32 {
+            graphics.sharpening = sharpening.round() as u32;
+        }
+        page::switch_row(ui, cx, rows, "Console line blending", "console_line_blend", &mut graphics.console_line_blend);
+        rows.note(ui, cx, "Blends each line with the one above, as the console's own picture is: softer.", color::FAINT);
+
+        // Frame generation, with an upscaler it goes with (it uses what the upscaler is given),
+        // where a kit came with it; and the one chosen, to put it back to Off.
+        let generations: Vec<FrameGeneration> =
+            FrameGeneration::ALL.into_iter().filter(|g| host.kits.offers_frame_generation(*g) || *g == graphics.frame_generation).collect();
+        if generations.len() > 1 && (upscaling || graphics.frame_generation != FrameGeneration::Off) {
+            let labels: Vec<&str> = generations.iter().map(|g| g.label()).collect();
+            let current = generations.iter().position(|g| *g == graphics.frame_generation);
+            if let Some(i) = page::choice_row(ui, cx, rows, "Frame generation", "frame_generation", &labels, current, true) {
+                graphics.frame_generation = generations[i];
+            }
+            rows.note(ui, cx, frame_generation_note(graphics, &host.kits), color::FAINT);
+            let generation = graphics.frame_generation;
+            host.next_start(ui, cx, rows, |r| r.graphics.frame_generation != generation, "Frame generation changes the next time the game starts.");
+        }
     }
 
     /// The Graphics page's last rows, under their own heading: the player's own texture pack and
     /// dumping textures.
     fn texture_pack_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
         let s = cx.s;
-        rows.space(8.0);
-        rows.heading(ui, cx, "Textures");
         let graphics = &mut self.settings.graphics;
         page::switch_row(ui, cx, rows, "Texture pack", "texture_pack", &mut graphics.texture_pack);
         let folder = graphics.texture_pack_folder.as_ref().map(|f| f.display().to_string());

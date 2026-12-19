@@ -86,6 +86,16 @@ impl Backend {
         }
     }
 
+    /// Its name, short, for the frame-rate counter.
+    pub(crate) fn short(&self) -> &'static str {
+        match self {
+            Backend::Stretch => "Stretch",
+            Backend::Fsr(_) => "FSR 3.1",
+            Backend::Xess(_) => "XeSS",
+            Backend::Dlss(_) => "DLSS",
+        }
+    }
+
     /// What the kit needs of the Vulkan instance and device beyond the game's own, if anything.
     pub(crate) fn needs(&self) -> Option<&dyn crate::gpu::KitNeeds> {
         match self {

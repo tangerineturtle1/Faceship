@@ -1279,28 +1279,21 @@ mod tests {
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         press(&mut menu, DOWN, &mut at, &current);
-        // A carries on into the page, at its first row: the frame rate cap.
+        // A carries on into the page, at its first row: the preset.
         press(&mut menu, ACCEPT, &mut at, &current);
         assert_eq!((menu.screen.tab, menu.screen.focus, menu.screen.row), (Tab::Graphics, Focus::Panel, 0));
-        let update = press(&mut menu, RIGHT, &mut at, &current);
+        let presets = sb4_settings::Preset::ALL;
+        let was = presets.iter().position(|p| Some(*p) == sb4_settings::Preset::of(&current.graphics)).unwrap();
+        let update = press(&mut menu, LEFT, &mut at, &current);
         let changed = changes(&update);
         assert_eq!(changed.len(), 1, "{:?}", update.effects);
-        assert_eq!(changed[0].0, current);
-        assert_eq!(changed[0].1.graphics.framerate_cap, FramerateCap::Monitor);
+        assert_eq!(changed[0].0, current, "each change says what it was before");
+        assert_eq!(sb4_settings::Preset::of(&changed[0].1.graphics), Some(presets[was - 1]));
         assert!(menu.screen.saved_at.is_some(), "saved, and the window says so");
-        // Two rows down: VSync, a choice of three: on with Right, half rate with Right again,
-        // and back to off with Left twice.
-        press(&mut menu, DOWN, &mut at, &current);
-        press(&mut menu, DOWN, &mut at, &current);
-        assert_eq!(menu.screen.row, 2);
-        let update = press(&mut menu, RIGHT, &mut at, &current);
-        assert_eq!(changes(&update)[0].1.graphics.vsync, sb4_settings::Vsync::On);
-        assert!(!changes(&update)[0].0.graphics.vsync.on(), "each change says what it was before");
+        // And back with Right: the preset's settings as they were.
         press(&mut menu, RIGHT, &mut at, &current);
-        assert_eq!(menu.settings.graphics.vsync, sb4_settings::Vsync::Half);
-        press(&mut menu, LEFT, &mut at, &current);
-        press(&mut menu, LEFT, &mut at, &current);
-        assert!(!menu.settings.graphics.vsync.on());
+        assert_eq!(sb4_settings::Preset::of(&menu.settings.graphics), Some(presets[was]));
+        let _ = FramerateCap::ALL;
         // Everything but graphics is as it was.
         assert_eq!(Settings { graphics: current.graphics.clone(), ..menu.settings.clone() }, current);
     }
@@ -1591,7 +1584,10 @@ mod tests {
     #[test]
     fn a_display_list_takes_the_keys_and_back_closes_only_the_list() {
         let mut menu = menu(false, "list");
-        let current = Settings::default();
+        // A window, whose size is chosen from a list.
+        let mut current = Settings::default();
+        current.display.window_mode = sb4_settings::WindowMode::Windowed;
+        (current.display.width, current.display.height) = (1920, 1080);
         let mut at = Instant::now();
         open(&mut menu, &mut at, &current);
         press(&mut menu, ACCEPT, &mut at, &current);
@@ -1606,7 +1602,7 @@ mod tests {
         assert!(menu.screen.popup.is_none());
         assert!(menu.is_open(), "B closed the list only");
         assert_eq!(menu.screen.focus, Focus::Panel);
-        // The resolution's list, a row further down: picking from it changes the settings.
+        // The window size's list, a row further down: picking from it changes the settings.
         press(&mut menu, DOWN, &mut at, &current);
         press(&mut menu, ACCEPT, &mut at, &current);
         assert!(menu.screen.popup.is_some());
@@ -1790,23 +1786,24 @@ mod tests {
             effects
         };
         // The menu's third item, after Resume and Display, as the launcher lays it out at
-        // 1280 x 720: Graphics.
+        // 1280 x 720: Graphics; then the second, Display.
         let l = settings::layout(Rect::from_min_max(pos2(0.0, settings::TITLE_STRIP), pos2(1280.0, 720.0)), 1.0, menu_logo_aspect(&menu));
         let row = sb4_look::ui::widgets::menu_row(sb4_look::ui::widgets::MENU_TEXT);
         click(&mut menu, [l.menu.left() + 60.0, l.menu.top() + row * 2.5]);
         assert_eq!(menu.screen.tab, Tab::Graphics);
-        // Its VSync switch: the third row of the page (rows are 48 points apart under the
-        // heading), and the On half of its Off / On control, which starts where the labels end.
+        click(&mut menu, [l.menu.left() + 60.0, l.menu.top() + row * 1.5]);
+        assert_eq!(menu.screen.tab, Tab::Display);
+        // Its window mode: the first row of the page (under the heading, rows 48 points apart),
+        // and the Windowed third of its control, which starts where the labels end.
         let content = page::panel_content(l.panel, 1.0);
         let (left, width) = (content.left() + 26.0, content.width() - 44.0);
-        let on = [left + width * 0.36 + 180.0, content.top() + 4.0 + 48.0 * 3.0 + 20.0];
-        assert!(!menu.settings.graphics.vsync.on());
-        let effects = click(&mut menu, on);
+        let windowed = [left + width * 0.36 + 80.0, content.top() + 4.0 + 48.0 + 20.0];
+        assert_eq!(menu.settings.display.window_mode, sb4_settings::WindowMode::Borderless);
+        let effects = click(&mut menu, windowed);
         assert!(
-            effects.iter().any(|e| matches!(e, Effect::Changed { before, after } if !before.graphics.vsync.on() && after.graphics.vsync.on())),
-            "a click on On switches VSync on: {effects:?}"
+            effects.iter().any(|e| matches!(e, Effect::Changed { after, .. } if after.display.window_mode == sb4_settings::WindowMode::Windowed)),
+            "a click on Windowed makes a window: {effects:?}"
         );
-        assert!(menu.settings.graphics.vsync.on());
     }
 
     /// The bar stays on the item the pointer was last over when it goes to the page or off the
@@ -2087,7 +2084,7 @@ mod tests {
             hdr_active: true,
             screen: Some(sb4_look::hdr::Screen { capable: true, on: true, sdr_white: Some(240.0), peak: Some(1000.0), full_frame: Some(400.0) }),
             gpus: vec!["NVIDIA GeForce RTX 4070 Ti SUPER".into(), "AMD Radeon(TM) Graphics".into()],
-            kits: settings::Kits { reflex: true, fsr: true, xess: true, dlss: true, fsr_frame_generation: true, dlss_frame_generation: true, ray_tracing: true },
+            kits: settings::Kits { reflex: true, own_low_latency: false, fsr: true, xess: true, dlss: true, fsr_frame_generation: true, dlss_frame_generation: true, ray_tracing: true },
         };
         let mut menu = SettingsMenu::new(running, Some(look), 8192);
         let waited = Instant::now();
@@ -2168,8 +2165,8 @@ mod tests {
     fn sweep(menu: &mut SettingsMenu, state: &str, seen: &mut std::collections::HashSet<String>) -> Vec<String> {
         let lists = |tab| -> &'static [&'static str] {
             match tab {
-                Tab::Display => &["monitor", "resolution", "refresh"],
-                Tab::Graphics => &["upscale_quality", "internal_resolution", "gpu"],
+                Tab::Display => &["monitor", "resolution", "screen_mode"],
+                Tab::Graphics => &["upscaler", "render_resolution", "gpu"],
                 Tab::Audio => &["audio_device"],
                 Tab::Controls => &["prompts"],
                 Tab::Game => &[],
@@ -2209,7 +2206,9 @@ mod tests {
         // The sweep reached the states it sets up: a few of their texts.
         for text in [
             "NVIDIA DLSS",
-            "Ultra performance",
+            "Your own size",
+            "Screen mode",
+            "Frames a second",
             "HDR Calibration",
             "Always these, whatever you play on.",
             "R Stick Click",
@@ -2264,6 +2263,10 @@ mod tests {
                 reset(&mut menu);
                 menu.settings.graphics.upscaler = upscaler;
                 menu.settings.graphics.reflex = sb4_settings::Reflex::Boost;
+                // (FSR with the player's own size, and its row.)
+                if upscaler == Upscaler::Fsr {
+                    menu.settings.graphics.upscale_quality = sb4_settings::UpscaleQuality::Custom;
+                }
                 found.extend(sweep(&mut menu, &format!("{name}, {upscaler:?}"), &mut seen));
             }
             reset(&mut menu);
@@ -2282,6 +2285,12 @@ mod tests {
             menu.settings.display.monitor_name = r"\\.\DISPLAY2".into();
             found.extend(sweep(&mut menu, &format!("{name}, changed for the next start"), &mut seen));
             menu.running.settings.graphics.texture_pack_folder = None;
+            // Fullscreen, its list of the screen's modes; a frame rate cap of its own.
+            reset(&mut menu);
+            menu.settings.display.window_mode = sb4_settings::WindowMode::Fullscreen;
+            menu.settings.display.refresh_rate = 144;
+            menu.settings.graphics.framerate_cap = sb4_settings::FramerateCap::Custom;
+            found.extend(sweep(&mut menu, &format!("{name}, fullscreen"), &mut seen));
 
             // The HDR calibration, with the picture in HDR and not.
             for active in [true, false] {

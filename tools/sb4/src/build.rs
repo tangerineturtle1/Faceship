@@ -383,8 +383,12 @@ pub fn describe(part: Part) -> String {
             format!("NVIDIA DLSS ({size} to download): DLSS upscaling with Ray Reconstruction (the path tracer's denoiser), frame generation and Reflex, from NVIDIA's Streamline kit, for GeForce RTX cards only. {DLSS_NOTICE}")
         }
         Part::Fsr => {
-            let size = sb4_kits::find("fsr").map(|k| k.download_words()).unwrap_or_default();
-            format!("AMD FSR ({size} to download): FSR 3.1 upscaling and FSR 3 frame generation, which run on any graphics card.")
+            let size = sb4_kits::for_this_system("fsr").or(sb4_kits::find("fsr")).map(|k| k.download_words()).unwrap_or_default();
+            if cfg!(windows) {
+                format!("AMD FSR ({size} to download): FSR 3.1 upscaling and FSR 3 frame generation, which run on any graphics card.")
+            } else {
+                format!("AMD FSR ({size} to download): FSR 3.1 upscaling, which runs on any graphics card.")
+            }
         }
         Part::Xess => {
             let size = sb4_kits::find("xess").map(|k| k.download_words()).unwrap_or_default();
@@ -463,9 +467,7 @@ pub fn settle(root: &Path, options: &Options, can_ask: bool, input: &mut dyn Buf
         }
     }
     let mut undecided = choices.undecided();
-    if !KITS {
-        undecided.retain(|part| !part.is_kit());
-    }
+    undecided.retain(|part| offered_here(*part));
     // What a part is where nobody says: DLSS only where there is an NVIDIA card (asked once, and
     // only when DLSS is left to the default).
     let card = choices.dlss.is_none() && nvidia();
@@ -477,10 +479,10 @@ pub fn settle(root: &Path, options: &Options, can_ask: bool, input: &mut dyn Buf
         }
     }
     let mut wanted = choices.wanted(root, card);
-    if options.no_kits || !KITS {
-        wanted.fsr = false;
-        wanted.xess = false;
-        wanted.dlss = false;
+    for part in [Part::Fsr, Part::Xess, Part::Dlss] {
+        if options.no_kits || !kit_here(part) {
+            wanted.set(part, false);
+        }
     }
     (choices, wanted, changed)
 }
@@ -571,7 +573,7 @@ pub fn preflight(root: &Path, game: &Path, wanted: &Wanted) -> AnyResult<()> {
     if let Err(e) = load_dol(game) {
         return Err(format!("{e}: the folder must be your extracted game (it holds `sys/main.dol`); extract the disc again with `sb4 extract <disc image>` or the launcher's Game Files screen").into());
     }
-    let longest = longest_path(root);
+    let longest = if cfg!(windows) { longest_path(root) } else { 0 };
     if longest > 255 {
         return Err(format!(
             "this folder is too deep for Windows: its longest file path would be {longest} characters, and Windows opens at most 260. Move the checkout to a short folder such as C:\\FaceShip and run `sb4 build` there"
@@ -692,9 +694,23 @@ fn seconds(duration: Duration) -> String {
     if s >= 120.0 { format!("{} min {:02} s", s as u64 / 60, s as u64 % 60) } else { format!("{s:.0} s") }
 }
 
-/// The upscaler kits are Windows programs: elsewhere the game is built without them, and they are
-/// neither asked about nor fetched.
-pub const KITS: bool = cfg!(windows);
+/// Whether `part` is a kit this system takes, so asked about and fetched: on Windows each kit's
+/// own programs; on Linux FSR's upscaler, built for it by this project, once its release is
+/// pinned (see `sb4_kits::fsr_linux`); elsewhere none.
+pub fn kit_here(part: Part) -> bool {
+    part.is_kit() && sb4_kits::for_this_system(part.id()).is_some()
+}
+
+/// Whether `part` is asked about, chosen and told of here: what is not a kit, and the kits this
+/// system takes.
+pub fn offered_here(part: Part) -> bool {
+    !part.is_kit() || kit_here(part)
+}
+
+/// Why a kit is not there on this system, in a few words.
+fn not_here_why(part: Part) -> &'static str {
+    if cfg!(target_os = "linux") && part == Part::Fsr { "not built for Linux yet" } else { "a Windows program" }
+}
 
 /// The programs have icons from the game's files: on Windows built into each program, on Linux
 /// pictures beside them. A Mac's programs have none.
@@ -748,7 +764,7 @@ pub fn hd_pack(root: &Path, game: &Path, model: Option<&str>, limit: Option<&str
 
 /// The kits that are wanted, as the table has them.
 fn wanted_kits(wanted: &Wanted) -> Vec<&'static sb4_kits::Kit> {
-    Part::ALL.into_iter().filter(|part| part.is_kit() && wanted.get(*part)).filter_map(|part| sb4_kits::find(part.id())).collect()
+    Part::ALL.into_iter().filter(|part| part.is_kit() && wanted.get(*part)).filter_map(|part| sb4_kits::for_this_system(part.id())).collect()
 }
 
 /// What the plan says, for `--dry-run` and the start of a build.
@@ -760,7 +776,7 @@ pub fn plan_lines(wanted: &Wanted, root: &Path, parallel: bool) -> Vec<String> {
     for part in [Part::Dlss, Part::Fsr, Part::Xess] {
         let fetched = sb4_hd::kit_fetched(&sb4_hd::kits_dir_in_checkout(root), part.id());
         let why = match (wanted.get(part), fetched) {
-            _ if !KITS => " (a Windows program)",
+            _ if !kit_here(part) => if not_here_why(part).starts_with('a') { " (a Windows program)" } else { " (not built for Linux yet)" },
             (true, true) => " (already fetched)",
             (false, true) => " (the kit already fetched stays in use)",
             _ => "",
@@ -787,10 +803,10 @@ pub fn summary(root: &Path, wanted: &Wanted, hd_failed: bool, kits_failed: &[Str
     };
     lines.push(format!("  {:<18} {hd}", Part::Hd.title()));
     for part in [Part::Dlss, Part::Fsr, Part::Xess] {
-        let kit = sb4_kits::find(part.id());
+        let kit = sb4_kits::for_this_system(part.id());
         let there = sb4_hd::kit_fetched(&sb4_hd::kits_dir_in_checkout(root), part.id());
-        let state = if !KITS {
-            "no (the kits are Windows programs)".to_string()
+        let state = if !kit_here(part) {
+            format!("no ({})", not_here_why(part))
         } else if there {
             "yes".to_string()
         } else if kits_failed.iter().any(|id| id == part.id()) {
@@ -1192,19 +1208,21 @@ mod tests {
         // kits).
         let (choices, wanted, changed) = settle(&root, &none, false, &mut "y\ny\ny\ny\n".as_bytes(), &mut Vec::new(), &|| true);
         assert_eq!((choices, changed), (Choices::default(), false));
-        assert_eq!(wanted, Wanted { hd: false, fsr: KITS, xess: KITS, dlss: KITS });
+        assert_eq!(wanted, Wanted { hd: false, fsr: kit_here(Part::Fsr), xess: kit_here(Part::Xess), dlss: kit_here(Part::Dlss) });
         let (_, wanted, _) = settle(&root, &none, false, &mut "".as_bytes(), &mut Vec::new(), &|| false);
         assert!(!wanted.dlss && !wanted.hd);
-        if !KITS {
+        if !cfg!(windows) {
             // Where the kits are not programs of the system, none is asked about or wanted, even
-            // one the command line names.
+            // one the command line names (on Linux, FSR's alone may be).
             let mut given = Options::default();
             given.given.set(Part::Dlss, true);
             let mut out = Vec::new();
             let (_, wanted, _) = settle(&root, &given, true, &mut "n\n".as_bytes(), &mut out, &|| true);
-            assert!(!wanted.any_kit() && !wanted.hd);
+            assert!(!wanted.dlss && !wanted.xess && !wanted.hd);
+            assert_eq!(wanted.fsr, kit_here(Part::Fsr));
             let shown = String::from_utf8(out).unwrap();
-            assert!(!shown.contains("AMD FSR") && !shown.contains("Intel XeSS") && !shown.contains("NVIDIA DLSS"), "{shown}");
+            assert!(!shown.contains("Intel XeSS") && !shown.contains("NVIDIA DLSS"), "{shown}");
+            assert_eq!(shown.contains("AMD FSR"), kit_here(Part::Fsr), "{shown}");
             let _ = std::fs::remove_dir_all(&root);
             return;
         }
@@ -1260,15 +1278,18 @@ mod tests {
         std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"x").unwrap();
         let said = summary(&root, &wanted, false, &["xess".to_string()], false).join("\n");
         assert!(said.contains("HD texture pack") && said.contains("no. Add it with `sb4 build --hd`"), "{said}");
-        if KITS {
+        if cfg!(windows) {
             assert!(said.contains("AMD FSR") && said.contains("yes"), "{said}");
             assert!(said.contains("Intel XeSS") && said.contains("not fetched (it could not be)") && said.contains("sb4 build --xess"), "{said}");
             assert!(said.contains("NVIDIA DLSS") && said.contains("sb4 build --dlss") && said.contains("276 MB"), "{said}");
         } else {
             // Elsewhere each kit says why it is not there, and nothing says how to add one.
-            for kit in ["NVIDIA DLSS", "AMD FSR", "Intel XeSS"] {
-                assert!(said.lines().any(|line| line.contains(kit) && line.contains("the kits are Windows programs")), "{said}");
+            for kit in ["NVIDIA DLSS", "Intel XeSS"] {
+                assert!(said.lines().any(|line| line.contains(kit) && line.contains("no (a Windows program)")), "{said}");
             }
+            // FSR's, on Linux, once it is released for it; till then, it says so.
+            let fsr = if kit_here(Part::Fsr) { "yes" } else if cfg!(target_os = "linux") { "no (not built for Linux yet)" } else { "no (a Windows program)" };
+            assert!(said.lines().any(|line| line.contains("AMD FSR") && line.contains(fsr)), "{said}");
             assert!(!said.contains("sb4 build --dlss") && !said.contains("sb4 build --xess"), "{said}");
         }
         assert!(summary(&root, &wanted, true, &[], false).join("\n").contains("sb4 hd-pack"));

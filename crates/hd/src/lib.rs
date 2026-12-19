@@ -131,6 +131,22 @@ pub fn frame_generation_program(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Linux: the FSR kit's library, FidelityFX's API with the FSR 3.1 upscaler built from AMD's
+/// open-source SDK (the kits are otherwise Windows programs).
+pub const FSR_LINUX_LIBRARY: &str = "libamd_fidelityfx_vk.so";
+
+/// Whether kit `id`'s upscaler can run here: on Windows, the kit fetched whole; on Linux, FSR's
+/// kit with its Linux library; nowhere else.
+pub fn upscaler_usable(kits: &Path, id: &str) -> bool {
+    if cfg!(windows) {
+        kit_fetched(kits, id)
+    } else if cfg!(target_os = "linux") {
+        id == "fsr" && kit_fetched(kits, id) && kits.join(id).join(FSR_LINUX_LIBRARY).is_file()
+    } else {
+        false
+    }
+}
+
 /// Whether the kit `id` was fetched whole with its frame generation.
 pub fn frame_generation_fetched(kits: &Path, id: &str) -> bool {
     kit_fetched(kits, id) && frame_generation_program(id).is_some_and(|program| kits.join(id).join(program).is_file())

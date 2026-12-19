@@ -788,8 +788,8 @@ impl Menu {
         if now.reflex != was.reflex {
             renderer.set_reflex(now.reflex);
         }
-        if now.upscale_quality != was.upscale_quality {
-            renderer.set_upscale_quality(now.upscale_quality);
+        if (now.upscale_quality, now.upscale_scale) != (was.upscale_quality, was.upscale_scale) {
+            renderer.set_upscale_quality(now.upscale_quality, now.upscale_scale);
         }
         if now.sharpening != was.sharpening {
             renderer.set_sharpening(now.sharpening as f32 / 100.0);
@@ -1276,14 +1276,11 @@ fn shutdown(code: i32) -> ! {
     }
     sb4_perf::closing("the save is whole on disk");
     let code = host.filter(|_| restart).map_or(code, |host| host.restart());
-    // Everything is on disk, so on Windows and macOS the libraries are not told that the program
-    // ends (the graphics driver's took a tenth of a second): the process is over at once.
-    #[cfg(any(windows, target_os = "macos"))]
+    // Everything is on disk, so the libraries are not told that the program ends (the graphics
+    // driver's took a tenth of a second): the process is over at once.
     if fast {
         platform::end_now(code);
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = fast;
     std::process::exit(code);
 }
 
@@ -2198,6 +2195,13 @@ fn finish_create(
 ) -> Result<Made, String> {
     let display = &options.display;
     let size = platform.client_size();
+    // The picture's shape, from what a borderless or fullscreen window covers on Linux, which a
+    // tiling desktop may not have given it yet (Windows and macOS size such a window to its
+    // monitor as it is made).
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let shape = platform.shape_size();
+    #[cfg(any(windows, target_os = "macos"))]
+    let shape = size;
     let mut settings = options.settings.clone();
     settings.covers_monitor = !framed;
     settings.refresh_rate = refresh_rate;
@@ -2214,9 +2218,9 @@ fn finish_create(
     }
     settings.ten_bit = display.color_depth == sb4_settings::ColorDepth::Ten;
     (settings.tone, settings.glow) = tone_of(display, screen);
-    if options.aspect_from_window && size.0 > 0 && size.1 > 0 {
+    if options.aspect_from_window && shape.0 > 0 && shape.1 > 0 {
         // Never narrower than 4:3: a narrower window shows that with bars above and below.
-        settings.aspect = (f64::from(size.0) / f64::from(size.1)).max(f64::from(sb4_settings::NARROWEST_ASPECT));
+        settings.aspect = (f64::from(shape.0) / f64::from(shape.1)).max(f64::from(sb4_settings::NARROWEST_ASPECT));
     }
     let mut aspect = settings.aspect;
     // The game starts now, beside the renderer's making, where nothing about the picture
@@ -2306,6 +2310,7 @@ fn finish_create(
     let fetched = |u| upscalers.contains(&u);
     menu.menu.set_kits(sb4_look::settings::Kits {
         reflex: renderer.has_reflex(),
+        own_low_latency: renderer.has_own_low_latency(),
         fsr: fetched(sb4_settings::Upscaler::Fsr),
         xess: fetched(sb4_settings::Upscaler::Xess),
         dlss: fetched(sb4_settings::Upscaler::Dlss) && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
@@ -2314,6 +2319,14 @@ fn finish_create(
             && renderer.gpu_names().iter().any(|g| g.contains("NVIDIA") || g.contains("GeForce")),
         ray_tracing: renderer.has_ray_tracing(),
     });
+    // Low latency the graphics card cannot do (no Reflex, no AMD Anti-Lag, no present wait on a
+    // Mac) is turned off, in effect and in the settings file.
+    if !renderer.has_reflex() && menu.settings.graphics.reflex != sb4_settings::Reflex::Off {
+        let before = menu.settings.clone();
+        renderer.set_reflex(sb4_settings::Reflex::Off);
+        menu.settings.graphics.reflex = sb4_settings::Reflex::Off;
+        menu.unsaved = Some((before, menu.settings.clone()));
+    }
     menu.screen = screen;
     menu.menu.set_screen(screen);
     let (tx, rx) = sync_channel::<Frame>(QUEUE);

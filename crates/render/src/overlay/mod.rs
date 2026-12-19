@@ -60,6 +60,8 @@ pub struct Facts {
     pub internal: (u32, u32),
     pub msaa: u32,
     pub present: &'static str,
+    /// The upscaler at work, by its short name, if one is.
+    pub upscaler: Option<&'static str>,
 }
 
 enum State {
@@ -371,6 +373,8 @@ impl Overlay {
             gpu_usage,
             vram: self.vram,
             internal: facts.internal,
+            shown: ((facts.picture[2] - facts.picture[0]).round() as u32, (facts.picture[3] - facts.picture[1]).round() as u32),
+            upscaler: facts.upscaler,
             msaa: facts.msaa,
             present: facts.present,
             draws: self.counts.0,
@@ -421,7 +425,7 @@ impl Overlay {
             self.shown = Some((view, self.mode));
             let State::Ready(drawer) = &self.state else { return Ok(()) };
             self.text = match self.mode {
-                PerformanceOverlay::Fps => layout::fps_counter(&drawer.art, &view, self.info.summary.fps_now),
+                PerformanceOverlay::Fps => layout::fps_counter(&drawer.art, &view, self.info.summary.fps_now, &self.info),
                 PerformanceOverlay::Dev => layout::dev_panel(&drawer.art, &view, &self.info),
                 PerformanceOverlay::Off => Vec::new(),
             };

@@ -261,17 +261,24 @@ fn the_keys_move_through_menus_and_pages() {
     assert_eq!(h.state.tab, Tab::Graphics);
     h.key(Key::Enter);
     assert_eq!((h.state.focus, h.state.row), (Focus::Panel, 0));
-    let caps = FramerateCap::ALL;
-    let before = caps
-        .iter()
-        .position(|c| *c == h.state.settings.graphics.framerate_cap)
-        .unwrap();
-    h.key(Key::ArrowRight);
-    assert_eq!(h.state.settings.graphics.framerate_cap, caps[before + 1]);
-    // Two rows down is VSync: Left turns it off, Enter flips it back on.
-    h.key(Key::ArrowDown);
-    h.key(Key::ArrowDown);
-    assert_eq!(h.state.row, 2);
+    // The first row is the preset: Left picks the one before.
+    let presets = sb4_settings::Preset::ALL;
+    let before = presets.iter().position(|p| Some(*p) == sb4_settings::Preset::of(&h.state.settings.graphics)).unwrap();
+    h.key(Key::ArrowLeft);
+    assert_eq!(sb4_settings::Preset::of(&h.state.settings.graphics), Some(presets[before - 1]));
+    let _ = FramerateCap::ALL;
+    h.key(Key::Escape);
+    // Up is Display, which has the frame rate rows; its VSync row is found by going down.
+    h.key(Key::ArrowUp);
+    assert_eq!(h.state.tab, Tab::Display);
+    h.key(Key::Enter);
+    for _ in 0..40 {
+        if crate::ui::widgets::focused_label() == "VSync" {
+            break;
+        }
+        h.key(Key::ArrowDown);
+    }
+    assert_eq!(crate::ui::widgets::focused_label(), "VSync", "a row down the page is VSync");
     h.key(Key::ArrowLeft);
     assert!(!h.state.settings.graphics.vsync.on());
     h.key(Key::Enter);
@@ -571,6 +578,10 @@ fn home_says_when_an_update_is_there() {
 #[test]
 fn the_keys_open_and_pick_from_lists() {
     let mut h = Harness::new("keys-list");
+    // A window, at the screen's own size: the window size list is the third row.
+    let current = h.state.monitors[0].current.clone();
+    h.state.settings.display.window_mode = WindowMode::Windowed;
+    (h.state.settings.display.width, h.state.settings.display.height) = (current.width, current.height);
     h.pointer_away();
     h.key(Key::ArrowDown);
     h.key(Key::ArrowDown);
@@ -580,7 +591,8 @@ fn the_keys_open_and_pick_from_lists() {
     // Window mode, monitor, then resolution.
     h.key(Key::ArrowDown);
     h.key(Key::ArrowDown);
-    let resolutions = h.state.monitors[0].resolutions();
+    let resolutions: Vec<(u32, u32)> =
+        h.state.monitors[0].resolutions().into_iter().filter(|&(w, h)| w <= current.width && h <= current.height).collect();
     let display = &h.state.settings.display;
     let at = resolutions
         .iter()
@@ -591,7 +603,8 @@ fn the_keys_open_and_pick_from_lists() {
     h.key(Key::ArrowDown);
     h.key(Key::Enter);
     assert!(h.state.popup.is_none(), "Enter picks and closes");
-    let expected = resolutions[(at + 1).min(resolutions.len() - 1)];
+    // (Past the last size is "Other size", which keeps the size.)
+    let expected = resolutions.get(at + 1).copied().unwrap_or(resolutions[at]);
     assert_eq!(
         (
             h.state.settings.display.width,
@@ -612,22 +625,8 @@ fn graphics_page_controls_change_the_settings() {
     let mut h = Harness::new("graphics");
     h.open_settings(Tab::Graphics);
 
-    h.click(Id::new("fps_cap").with(2usize));
-    assert_eq!(
-        h.state.settings.graphics.framerate_cap,
-        FramerateCap::Custom
-    );
-    let before = h.state.settings.graphics.framerate_custom;
-    h.click(Id::new("fps_custom").with(1i32));
-    assert_eq!(h.state.settings.graphics.framerate_custom, before + 5);
-    h.click(Id::new("fps_custom").with(-1i32));
-    h.click(Id::new("fps_custom").with(-1i32));
-    assert_eq!(h.state.settings.graphics.framerate_custom, before - 5);
-
-    h.click(Id::new("vsync").with(1usize));
-    assert!(h.state.settings.graphics.vsync.on());
-    h.click(Id::new("interpolation").with(0usize));
-    assert!(!h.state.settings.graphics.frame_interpolation);
+    // The frame rate is the Display page's now.
+    assert!(h.ctx.read_response(Id::new("fps_cap").with(0usize)).is_none());
     h.click(Id::new("msaa").with(3usize));
     assert_eq!(h.state.settings.graphics.msaa, 8);
     h.click(Id::new("anisotropy").with(0usize));
@@ -659,16 +658,6 @@ fn graphics_page_controls_change_the_settings() {
     assert!(h.state.settings.graphics.dump_textures);
     h.click(Id::new("dump_textures").with(0usize));
     assert!(!h.state.settings.graphics.dump_textures);
-    h.click(Id::new("performance_overlay").with(2usize));
-    assert_eq!(
-        h.state.settings.graphics.performance_overlay,
-        sb4_settings::PerformanceOverlay::Dev
-    );
-    h.click(Id::new("performance_overlay").with(1usize));
-    assert_eq!(
-        h.state.settings.graphics.performance_overlay,
-        sb4_settings::PerformanceOverlay::Fps
-    );
     // There is no graphics API to choose: the game draws with Vulkan.
     assert!(h.ctx.read_response(Id::new("api").with(0usize)).is_none());
 
@@ -694,6 +683,32 @@ fn graphics_page_controls_change_the_settings() {
         "middle of the track gave {scale}"
     );
     assert_eq!(scale % 0.25, 0.0);
+    assert_eq!(h.state.settings.graphics.internal_resolution, sb4_settings::InternalResolution::Scale);
+
+    // With an upscaler (FSR, where it runs): no MSAA (the upscaler is the anti-aliasing), the
+    // size drawn as a share, and the player's own share only once it is chosen. None of it
+    // changes the other sizes.
+    if cfg!(any(windows, target_os = "linux")) {
+    h.state.kits = Some(fake_fsr_kit(&h));
+    h.state.settings.graphics.upscaler = sb4_settings::Upscaler::Fsr;
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert!(h.ctx.read_response(Id::new("render_resolution")).is_some(), "the share list");
+    assert!(h.ctx.read_response(Id::new("msaa").with(0usize)).is_none());
+    assert!(h.ctx.read_response(Id::new("internal_scale")).is_none());
+    assert!(h.ctx.read_response(Id::new("upscale_scale")).is_none());
+    let list = Id::new("render_resolution");
+    h.click(list);
+    let own = sb4_settings::UpscaleQuality::ALL.iter().position(|q| *q == sb4_settings::UpscaleQuality::Custom).unwrap();
+    h.click(list.with(("item", own)));
+    assert_eq!(h.state.settings.graphics.upscale_quality, sb4_settings::UpscaleQuality::Custom);
+    let internal = (h.state.settings.graphics.internal_resolution, h.state.settings.graphics.internal_scale);
+    let track = h.rect(Id::new("upscale_scale"));
+    let y = track.center().y;
+    h.drag(Pos2::new(track.right() - 2.0, y), Pos2::new(track.left() + 2.0, y));
+    assert_eq!(h.state.settings.graphics.upscale_scale, 1.0 / sb4_settings::MAX_UPSCALE_RATIO);
+    assert_eq!((h.state.settings.graphics.internal_resolution, h.state.settings.graphics.internal_scale), internal, "the upscaler's size is its own");
+    }
 
     // "Reset This Page" puts graphics back and leaves other pages alone.
     h.state.settings.audio.master_volume = 0.3;
@@ -702,10 +717,21 @@ fn graphics_page_controls_change_the_settings() {
     assert_eq!(h.state.settings.audio.master_volume, 0.3);
 }
 
-/// Off Windows the kits are Windows programs, so none is offered, fetched or not.
+/// FSR's kit, fetched whole, with its Linux library beside it (which Windows does not look at).
+fn fake_fsr_kit(h: &Harness) -> PathBuf {
+    let kits = h.game.join("kits");
+    std::fs::create_dir_all(kits.join("fsr")).unwrap();
+    std::fs::write(kits.join("fsr").join(sb4_hd::FSR_LINUX_LIBRARY), b"").unwrap();
+    std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    kits
+}
+
+/// Off Windows the kits are Windows programs, so none of theirs is offered, fetched or not, and
+/// with Off alone there is no upscaler row (on Linux FSR is offered where its Linux library is
+/// there; see `linux_offers_fsr_with_its_linux_library`).
 #[cfg(not(windows))]
 #[test]
-fn no_upscaler_is_offered_off_windows() {
+fn no_upscaler_is_offered_off_windows_without_a_kit_that_runs_there() {
     let mut h = Harness::new("upscaler-off-windows");
     let kits = h.game.join("kits");
     std::fs::create_dir_all(kits.join("fsr")).unwrap();
@@ -714,6 +740,7 @@ fn no_upscaler_is_offered_off_windows() {
     h.state.gpus = vec!["NVIDIA GeForce RTX 4080".into()];
     h.open_settings(Tab::Graphics);
     assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no upscaler row");
+    assert!(h.ctx.read_response(Id::new("msaa").with(0usize)).is_some(), "MSAA, and the render resolution");
     assert!(h.ctx.read_response(Id::new("ray_reconstruction").with(1usize)).is_none(), "no Ray Reconstruction");
 }
 
@@ -723,7 +750,7 @@ fn an_upscaler_is_offered_once_its_kit_is_fetched_and_then_stands_in_for_msaa() 
     let mut h = Harness::new("upscaler");
     h.state.kits = None;
     h.open_settings(Tab::Graphics);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no kit, no upscaler row");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no kit: no upscaler row");
 
     // FSR's kit fetched (whole: its stamp written last), XeSS's not.
     let kits = h.game.join("kits");
@@ -757,10 +784,10 @@ fn dlss_is_offered_with_its_kit_on_an_nvidia_card_and_credited_with_its_kit() {
     h.state.kits = Some(kits.clone());
     h.state.gpus = vec!["AMD Radeon RX 7900 XTX".into()];
     h.open_settings(Tab::Graphics);
-    assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no NVIDIA card, no DLSS");
+    assert!(h.ctx.read_response(Id::new("upscaler").with(2usize)).is_none(), "no NVIDIA card, no DLSS");
     h.state.gpus.push("NVIDIA GeForce RTX 4080".into());
     h.frame(vec![]);
-    h.click(Id::new("upscaler").with(1usize));
+    h.click(Id::new("upscaler").with(2usize));
     assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Dlss);
 
     // The credit is drawn (the launcher draws text with the game's font, as shapes of its own).
@@ -806,8 +833,26 @@ fn path_tracing_is_offered_where_a_card_traces_rays() {
     assert!(!h.state.settings.graphics.ray_reconstruction);
 }
 
-/// A Mac offers no upscaler, frame generation or path tracing, whatever it has beside it, and its
-/// own Low latency in the place of Reflex.
+/// Linux offers FSR's upscaler where the kit has its Linux library, and no frame generation.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_offers_fsr_with_its_linux_library() {
+    let mut h = Harness::new("upscaler-linux-fsr");
+    let kits = h.game.join("kits");
+    std::fs::create_dir_all(kits.join("fsr")).unwrap();
+    std::fs::write(kits.join("fsr").join(sb4_hd::KIT_STAMP), b"").unwrap();
+    std::fs::write(kits.join("fsr").join(sb4_hd::FSR_LINUX_LIBRARY), b"").unwrap();
+    std::fs::write(kits.join("fsr").join(sb4_hd::frame_generation_program("fsr").unwrap()), b"").unwrap();
+    h.state.kits = Some(kits);
+    h.open_settings(Tab::Graphics);
+    assert!(h.ctx.read_response(Id::new("upscaler").with(1usize)).is_some(), "FSR, beside Off");
+    h.click(Id::new("upscaler").with(1usize));
+    assert_eq!(h.state.settings.graphics.upscaler, sb4_settings::Upscaler::Fsr);
+    assert!(h.ctx.read_response(Id::new("frame_generation").with(1usize)).is_none(), "no frame generation");
+}
+
+/// A Mac offers no upscaler (the kits do not run there), no frame generation or path tracing,
+/// whatever it has beside it, and its own Low latency in the place of Reflex.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_mac_offers_no_upscaler_and_no_path_tracing() {
@@ -823,6 +868,7 @@ fn a_mac_offers_no_upscaler_and_no_path_tracing() {
     h.open_settings(Tab::Graphics);
     assert!(h.ctx.read_response(Id::new("upscaler").with(0usize)).is_none(), "no upscaler row");
     assert!(h.ctx.read_response(Id::new("path_tracing").with(1usize)).is_none(), "no path tracing");
+    h.open_settings(Tab::Display);
     assert!(h.ctx.read_response(Id::new("reflex").with(0usize)).is_some(), "the Low latency row");
     assert!(!crate::state::settings_tabs().contains(&Tab::Vr));
 }
@@ -846,9 +892,8 @@ fn display_page_lists_and_choices_work() {
     h.click(Id::new("hud").with(1usize));
     assert_eq!(h.state.settings.display.hud, HudPlacement::Edges);
 
-    // The custom ratio steppers only respond when "Custom" is selected.
-    h.click(Id::new("aspect_w").with(1i32));
-    assert_eq!(h.state.settings.display.custom_aspect_width, 21.0);
+    // The ratio's own numbers are shown only when "Other" is chosen.
+    assert!(h.ctx.read_response(Id::new("aspect_w").with(1i32)).is_none());
     let custom = AspectRatio::ALL.iter().position(|a| *a == AspectRatio::Custom).unwrap();
     h.click(Id::new("aspect").with(custom));
     h.click(Id::new("aspect_w").with(1i32));
@@ -856,13 +901,30 @@ fn display_page_lists_and_choices_work() {
     assert_eq!(h.state.settings.display.custom_aspect_width, 22.0);
     assert_eq!(h.state.settings.display.custom_aspect_height, 8.0);
 
-    // With the keys: Left and Right change the first number, and after Enter the second.
+    // A window's size: one of the screen's sizes, no larger than the screen, or one of its own.
+    let monitor = h.state.monitors[0].clone();
+    let sizes: Vec<(u32, u32)> =
+        monitor.resolutions().into_iter().filter(|&(w, h)| w <= monitor.current.width && h <= monitor.current.height).collect();
+    let list = Id::new("resolution");
+    h.click(list);
+    assert!(h.state.popup.is_some(), "clicking the field opens the list");
+    h.click(list.with(("item", 0usize)));
+    assert!(h.state.popup.is_none(), "picking an item closes the list");
+    assert_eq!((h.state.settings.display.width, h.state.settings.display.height), sizes[0]);
+    assert!(h.ctx.read_response(Id::new("window_width")).is_none(), "a listed size has no width row");
+    h.click(list);
+    h.click(list.with(("item", sizes.len())));
+    assert_eq!((h.state.settings.display.width, h.state.settings.display.height), sizes[0], "Other size keeps the size");
+    h.frame(vec![]);
+    assert!(h.ctx.read_response(Id::new("window_width")).is_some(), "and shows its width and height");
+
+    // With the keys: Left and Right change the ratio's first number, and after Enter the second.
+    h.click(list);
+    h.click(list.with(("item", 0usize)));
     h.pointer_away();
     h.state.enter_panel();
-    // Below the window mode, a listed monitor's five rows (monitor, resolution, width, height and
-    // refresh rate), then the aspect ratio.
-    let ratio_row = 7;
-    h.state.row = ratio_row;
+    // Below the window mode, the monitor and the window size, then the aspect ratio and its numbers.
+    h.state.row = 4;
     h.frame(vec![]);
     h.key(Key::ArrowRight);
     assert_eq!((h.state.settings.display.custom_aspect_width, h.state.settings.display.custom_aspect_height), (23.0, 8.0));
@@ -876,41 +938,51 @@ fn display_page_lists_and_choices_work() {
     h.key(Key::Escape);
     h.state.settings.display.custom_aspect_height = 8.0;
 
-    // The resolution list holds the real monitor's modes; picking one sets width and height.
-    let resolutions = h.state.monitors[0].resolutions();
-    let list = Id::new("resolution");
-    h.click(list);
-    assert!(
-        h.state.popup.is_some(),
-        "clicking the field opens the list"
-    );
-    let visible = (resolutions.len() - 1).min(5);
-    h.click(list.with(("item", visible)));
-    assert!(h.state.popup.is_none(), "picking an item closes the list");
-    assert_eq!(
-        (
-            h.state.settings.display.width,
-            h.state.settings.display.height
-        ),
-        resolutions[visible]
-    );
+    // Fullscreen: one list of the screen's modes, each a size and a refresh rate.
+    h.click(Id::new("window_mode").with(2usize));
+    assert_eq!(h.state.settings.display.window_mode, WindowMode::Fullscreen);
+    assert!(h.ctx.read_response(list).is_none());
+    let modes = Id::new("screen_mode");
+    h.click(modes);
+    h.click(modes.with(("item", 1usize)));
+    assert!(h.state.popup.is_none());
+    assert_ne!(h.state.settings.display.refresh_rate, 0, "a mode with its refresh rate");
 
     // Clicking outside an open list closes it without changing anything.
     let before = h.state.settings.display.clone();
-    h.click(Id::new("refresh"));
+    h.click(modes);
     assert!(h.state.popup.is_some());
     h.click_at(Pos2::new(SCREEN.right() - 30.0, SCREEN.bottom() - 30.0));
     assert!(h.state.popup.is_none());
     assert_eq!(h.state.settings.display, before);
 
+    // Borderless: the monitor's size, and no size rows.
+    h.click(Id::new("window_mode").with(1usize));
+    assert_eq!(h.state.settings.display.window_mode, WindowMode::Borderless);
+    assert!(h.ctx.read_response(list).is_none() && h.ctx.read_response(modes).is_none());
+
     // The monitor list sets both the index and the device name.
     h.click(Id::new("monitor"));
     h.click(Id::new("monitor").with(("item", 0usize)));
     assert_eq!(h.state.settings.display.monitor, 0);
-    assert_eq!(
-        h.state.settings.display.monitor_name,
-        h.state.monitors[0].device
-    );
+    assert_eq!(h.state.settings.display.monitor_name, h.state.monitors[0].device);
+
+    // The frame rate: its own cap shown only when chosen, VSync, interpolation and the counter.
+    assert!(h.ctx.read_response(Id::new("fps_custom").with(1i32)).is_none());
+    h.click(Id::new("fps_cap").with(2usize));
+    assert_eq!(h.state.settings.graphics.framerate_cap, FramerateCap::Custom);
+    let before = h.state.settings.graphics.framerate_custom;
+    h.click(Id::new("fps_custom").with(1i32));
+    assert_eq!(h.state.settings.graphics.framerate_custom, before + 5);
+    h.click(Id::new("fps_custom").with(-1i32));
+    h.click(Id::new("fps_custom").with(-1i32));
+    assert_eq!(h.state.settings.graphics.framerate_custom, before - 5);
+    h.click(Id::new("vsync").with(1usize));
+    assert!(h.state.settings.graphics.vsync.on());
+    h.click(Id::new("interpolation").with(0usize));
+    assert!(!h.state.settings.graphics.frame_interpolation);
+    h.click(Id::new("performance_overlay").with(2usize));
+    assert_eq!(h.state.settings.graphics.performance_overlay, sb4_settings::PerformanceOverlay::Dev);
 }
 
 #[test]
@@ -1826,8 +1898,8 @@ fn test_devices(state: &mut State) {
 fn sweep_launcher(h: &mut Harness) -> Vec<Short> {
     let mut found = Vec::new();
     let lists: Vec<(Tab, &[&str])> = [
-        (Tab::Display, &["monitor", "resolution", "refresh"][..]),
-        (Tab::Graphics, &["upscale_quality", "internal_resolution", "gpu"]),
+        (Tab::Display, &["monitor", "resolution", "screen_mode"][..]),
+        (Tab::Graphics, &["upscaler", "render_resolution", "gpu"]),
         (Tab::Audio, &["audio_device"]),
         (Tab::Controls, &["prompts"]),
         (Tab::Game, &[]),
@@ -1935,8 +2007,8 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         InternalResolution, MouseButton, PadAxis, PadButton, PromptStyle, Reflex, ScreenCurve, Slot, Upscaler, Vsync,
     };
     let mut found = Vec::new();
-    let graphics = At::Page(Tab::Graphics, &["upscale_quality", "internal_resolution", "gpu"]);
-    let display = At::Page(Tab::Display, &["monitor", "resolution", "refresh"]);
+    let graphics = At::Page(Tab::Graphics, &["upscaler", "render_resolution", "gpu"]);
+    let display = At::Page(Tab::Display, &["monitor", "resolution", "screen_mode"]);
     let controls = At::Page(Tab::Controls, &["prompts"]);
 
     // Every upscaler's kit fetched, on an NVIDIA card: the upscaler row, its notes and Reflex.
@@ -1945,6 +2017,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         std::fs::create_dir_all(kits.join(kit)).unwrap();
         std::fs::write(kits.join(kit).join(sb4_hd::KIT_STAMP), b"").unwrap();
     }
+    std::fs::write(kits.join("fsr").join(sb4_hd::FSR_LINUX_LIBRARY), b"").unwrap();
     for upscaler in [Upscaler::Off, Upscaler::Fsr, Upscaler::Xess, Upscaler::Dlss] {
         reset(h);
         h.state.kits = Some(kits.clone());
@@ -1957,12 +2030,20 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
     h.state.settings.graphics.upscaler = Upscaler::Dlss;
     found.extend(look_at(h, "No kit", graphics));
 
-    // The widest screens give the longest sizes in the internal resolution list.
+    // The widest screens give the longest sizes in the render resolution list and slider, with
+    // FSR (its own size too) and without.
     for (width, height) in [(3440, 1440), (5120, 1440), (7680, 4320)] {
-        reset(h);
-        h.state.settings.display.width = width;
-        h.state.settings.display.height = height;
-        found.extend(look_at(h, &format!("Screen {width}x{height}"), graphics));
+        for upscaler in [Upscaler::Off, Upscaler::Fsr] {
+            reset(h);
+            h.state.kits = Some(kits.clone());
+            h.state.settings.display.window_mode = WindowMode::Windowed;
+            h.state.settings.display.width = width;
+            h.state.settings.display.height = height;
+            h.state.settings.graphics.upscaler = upscaler;
+            h.state.settings.graphics.upscale_quality = sb4_settings::UpscaleQuality::Custom;
+            h.state.settings.graphics.upscale_scale = 0.99;
+            found.extend(look_at(h, &format!("Screen {width}x{height}, {upscaler:?}"), graphics));
+        }
     }
     // The longest values: an 8x multiple of a 4K screen, a 1000 fps cap, full sharpening.
     reset(h);
@@ -1975,6 +2056,7 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
     h.state.settings.graphics.sharpening = 100;
     h.state.settings.graphics.vsync = Vsync::Half;
     found.extend(look_at(h, "Largest values", graphics));
+    found.extend(look_at(h, "Largest values", display));
     // The HD pack built, on and off; a texture pack and texture dumping with their folders.
     for on in [true, false] {
         reset(h);
@@ -2012,6 +2094,16 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
     h.state.settings.display.hdr_paper_white = 0;
     h.state.settings.display.window_mode = WindowMode::Windowed;
     found.extend(look_at(h, "HDR, windowed", display));
+    // A window of a size of its own; fullscreen, with a mode of a given refresh rate.
+    reset(h);
+    h.state.settings.display.window_mode = WindowMode::Windowed;
+    h.state.settings.display.width = 1234;
+    h.state.settings.display.height = 567;
+    found.extend(look_at(h, "Window of its own size", display));
+    reset(h);
+    h.state.settings.display.window_mode = WindowMode::Fullscreen;
+    h.state.settings.display.refresh_rate = 144;
+    found.extend(look_at(h, "Fullscreen", display));
 
     // Audio on another device.
     reset(h);
@@ -2280,7 +2372,8 @@ fn every_text_shows_in_full_at_every_window_size() {
     // The sweep reached the states it sets up: a few of their texts, one per kind of state.
     for text in [
         "NVIDIA DLSS",
-        "Ultra performance",
+        "Your own size",
+        "Screen mode",
         "1440 x 1600  (Valve Index, HTC Vive Pro)",
         "R Stick Click",
         "Gamepad (PlayStation)",

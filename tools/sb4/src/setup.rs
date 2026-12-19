@@ -206,7 +206,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
         // HD texture pack, say).
         println!("As chosen before (kept in hd/choices.txt).");
         if ask.yes("Change which optional parts are built?", false) {
-            let parts: Vec<Part> = Part::ALL.into_iter().filter(|part| build::KITS || !part.is_kit()).collect();
+            let parts: Vec<Part> = Part::ALL.into_iter().filter(|part| build::offered_here(*part)).collect();
             for (part, on) in build::ask(&parts, &wanted, &mut std::io::stdin().lock(), &mut std::io::stdout()) {
                 choices.set(part, on);
             }
@@ -216,7 +216,7 @@ pub fn run(args: &Args, alone: bool) -> AnyResult<()> {
     } else if !changed {
         let parts: Vec<String> = Part::ALL
             .into_iter()
-            .filter(|part| build::KITS || !part.is_kit())
+            .filter(|part| build::offered_here(*part))
             .map(|part| format!("{}: {}", part.title(), if wanted.get(part) { "yes" } else { "no" }))
             .collect();
         println!("Built as they come: {}.", parts.join("; "));

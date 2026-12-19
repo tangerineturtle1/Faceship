@@ -103,6 +103,15 @@ impl Wanted {
         }
     }
 
+    pub fn set(&mut self, part: Part, on: bool) {
+        match part {
+            Part::Hd => self.hd = on,
+            Part::Fsr => self.fsr = on,
+            Part::Xess => self.xess = on,
+            Part::Dlss => self.dlss = on,
+        }
+    }
+
     /// Whether any upscaler kit is wanted.
     pub fn any_kit(&self) -> bool {
         self.fsr || self.xess || self.dlss

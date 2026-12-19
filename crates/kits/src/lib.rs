@@ -164,6 +164,60 @@ pub fn find(id: &str) -> Option<&'static Kit> {
     KITS.iter().find(|k| k.id == id)
 }
 
+/// The release of this project that has FSR's upscaler built for Linux, by
+/// `.github/workflows/fsr-linux.yml` (`tools/fsr-linux/build.sh`).
+pub const FSR_LINUX_RELEASE: &str = "fsr-linux-1";
+
+/// The size and SHA-256 of the two libraries of [`FSR_LINUX_RELEASE`], as its workflow run prints
+/// them: the API library the game loads, then the Vulkan backend beside it. None until that
+/// release is made, and FSR is not offered on Linux till then.
+pub const FSR_LINUX_PINS: Option<[(u64, &str); 2]> = None;
+
+/// AMD FSR 3.1's upscaler for Linux: the two libraries of [`FSR_LINUX_RELEASE`], and the licence
+/// of the port of AMD's SDK they are built from (AMD's MIT licence), at the commit built. None
+/// while [`FSR_LINUX_PINS`] is.
+pub fn fsr_linux() -> Option<&'static Kit> {
+    static KIT: std::sync::OnceLock<Option<Kit>> = std::sync::OnceLock::new();
+    KIT.get_or_init(|| fsr_linux_kit(FSR_LINUX_PINS?)).as_ref()
+}
+
+fn fsr_linux_kit(pins: [(u64, &'static str); 2]) -> Option<Kit> {
+    let release = |name: &'static str, (size, sum): (u64, &'static str)| File {
+        name,
+        url: format!("https://github.com/tangerineturtle1/Starship/releases/download/{FSR_LINUX_RELEASE}/{name}").leak(),
+        size,
+        check: Check::Sha256(sum),
+    };
+    let files = vec![
+        release(sb4_hd::FSR_LINUX_LIBRARY, pins[0]),
+        release("libffx_backend_vk_x64.so", pins[1]),
+        File {
+            name: "LICENSE.txt",
+            url: "https://raw.githubusercontent.com/ychwch/FidelityFX-SDK-Linux/2c90b7f4b877b97e5779aa4d09d338c1e29cb75c/LICENSE.txt",
+            size: 1115,
+            check: Check::GitBlob("3712e34adea415aa00dab08625ce7224b27f1706"),
+        },
+    ];
+    Some(Kit {
+        id: "fsr",
+        about: "AMD FSR 3.1 upscaling for Linux (Vulkan), built by this project from a port of AMD's FidelityFX SDK under AMD's MIT licence",
+        source: Source::Files(files.leak()),
+        used: true,
+    })
+}
+
+/// The kit `id` as this system takes it: on Windows each kit's own programs; on Linux FSR's
+/// upscaler built for it ([`fsr_linux`]) and no other; elsewhere none.
+pub fn for_this_system(id: &str) -> Option<&'static Kit> {
+    if cfg!(windows) {
+        find(id)
+    } else if cfg!(target_os = "linux") && id == "fsr" {
+        fsr_linux()
+    } else {
+        None
+    }
+}
+
 impl Kit {
     /// How many bytes a first fetch downloads.
     pub fn download_size(&self) -> u64 {
@@ -440,6 +494,22 @@ mod tests {
         assert_eq!(find("dlss").unwrap().download_words(), sb4_hd::choices::DLSS_DOWNLOAD);
         assert_eq!(find("xess").unwrap().download_words(), "77 MB");
         assert_eq!(find("fsr").unwrap().download_words(), "73 MB");
+    }
+
+    #[test]
+    fn fsr_for_linux_is_its_releases_two_libraries_and_the_ports_licence() {
+        assert!(FSR_LINUX_PINS.is_none() || fsr_linux().is_some());
+        let kit = fsr_linux_kit([(10, "aa"), (20, "bb")]).unwrap();
+        let Source::Files(files) = kit.source else { panic!("files") };
+        let names: Vec<&str> = files.iter().map(|f| f.name).collect();
+        assert_eq!(names, [sb4_hd::FSR_LINUX_LIBRARY, "libffx_backend_vk_x64.so", "LICENSE.txt"]);
+        assert_eq!(files[0].url, format!("https://github.com/tangerineturtle1/Starship/releases/download/{FSR_LINUX_RELEASE}/libamd_fidelityfx_vk.so"));
+        assert!(matches!(files[1].check, Check::Sha256("bb")) && files[1].size == 20);
+        assert!(files.iter().all(|f| f.url.starts_with("https://")));
+        assert_eq!(kit.id, "fsr");
+        if !cfg!(windows) {
+            assert!(for_this_system("xess").is_none() && for_this_system("dlss").is_none());
+        }
     }
 
     #[test]
