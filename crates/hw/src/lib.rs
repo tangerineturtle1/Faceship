@@ -373,6 +373,12 @@ pub fn request_state_dump() {
     machine().irq.request_attention();
 }
 
+/// VR's full dive: the head's turn the game's camera is turned by now (see
+/// `sb4_gx::frame::set_vr_head`).
+pub fn set_vr_head(head: Option<[f32; 4]>) {
+    sb4_gx::frame::set_vr_head(head);
+}
+
 /// Waits until the game has finished a save it is in the middle of, a few seconds at most: ended
 /// there, it would leave half a save behind.
 pub fn finish_saving() {
