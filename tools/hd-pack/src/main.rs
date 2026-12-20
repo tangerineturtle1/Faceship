@@ -1,5 +1,12 @@
 //! `sb4-hd-pack`: builds the HD texture pack from the game's own textures.
 
+// intel_tex_2 links its prebuilt C++ ASTC encoder (ispc_texcomp_astc) as a static archive
+// but never asks for the C++ runtime it was compiled against; MSVC links it implicitly,
+// GNU toolchains do not (undefined `__gxx_personality_v0`).
+#[cfg(all(unix, not(target_os = "macos")))]
+#[link(name = "stdc++")]
+unsafe extern "C" {}
+
 mod audit;
 mod clean;
 mod export;
