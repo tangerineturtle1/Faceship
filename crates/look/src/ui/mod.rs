@@ -126,11 +126,36 @@ pub struct NavInput {
     pub back: bool,
 }
 
+/// Where a [`widgets::TextField`] notes the pass it last had the keys in.
+fn typing_id() -> Id {
+    Id::new("sb4_look_typing")
+}
+
+/// Notes that a text box has the keys in this pass (see [`typing`]).
+pub(crate) fn note_typing(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(typing_id(), pass));
+}
+
+/// Whether the keys belong to a text box: one has them now, or had them in the pass before.
+/// The pass before counts because egui takes the keys away from a box at the very start of the
+/// pass Escape is pressed in, before the moves are read: that Escape only leaves the box, and
+/// does not go back a screen as well.
+pub fn typing(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let last = ctx.data(|d| d.get_temp::<u64>(typing_id()));
+    ctx.wants_keyboard_input() || last.is_some_and(|last| last + 1 >= pass)
+}
+
 impl NavInput {
     /// Reads the arrow keys, Enter (or Space) and Escape (or Backspace) from egui, and the
-    /// gamepad's moves.
+    /// gamepad's moves. While a text box has the keys (see [`typing`]) they are its letters and
+    /// its cursor, not moves: only the gamepad moves then.
     pub fn read(ctx: &egui::Context, pad: &[Nav]) -> NavInput {
-        let mut nav = ctx.input(|i| {
+        if typing(ctx) {
+            return NavInput::default().with_pad(pad);
+        }
+        let nav = ctx.input(|i| {
             use egui::Key;
             NavInput {
                 up: i.key_pressed(Key::ArrowUp),
@@ -141,17 +166,22 @@ impl NavInput {
                 back: i.key_pressed(Key::Escape) || i.key_pressed(Key::Backspace),
             }
         });
+        nav.with_pad(pad)
+    }
+
+    /// These moves with the gamepad's added.
+    fn with_pad(mut self, pad: &[Nav]) -> NavInput {
         for n in pad {
             match n {
-                Nav::Up => nav.up = true,
-                Nav::Down => nav.down = true,
-                Nav::Left => nav.left = true,
-                Nav::Right => nav.right = true,
-                Nav::Select => nav.select = true,
-                Nav::Back => nav.back = true,
+                Nav::Up => self.up = true,
+                Nav::Down => self.down = true,
+                Nav::Left => self.left = true,
+                Nav::Right => self.right = true,
+                Nav::Select => self.select = true,
+                Nav::Back => self.back = true,
             }
         }
-        nav
+        self
     }
 
     pub fn any(&self) -> bool {
@@ -424,6 +454,41 @@ mod tests {
         assert!(nav.down && nav.select && !nav.up && !nav.back);
         assert!(nav.any());
         assert!(!NavInput::default().any());
+    }
+
+    #[test]
+    fn keys_typed_into_a_text_box_are_not_moves() {
+        let ctx = egui::Context::default();
+        let id = Id::new("box");
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let mut text = String::new();
+        let mut pass = |events: Vec<egui::Event>, pad: &[Nav]| {
+            let mut nav = NavInput::default();
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+                nav = NavInput::read(ctx, pad);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let response = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                    if response.has_focus() {
+                        note_typing(ctx);
+                    }
+                });
+            });
+            nav
+        };
+        assert!(pass(vec![key(egui::Key::ArrowDown)], &[]).down, "no box has the keys yet");
+        ctx.memory_mut(|m| m.request_focus(id));
+        let _ = pass(vec![], &[]);
+        let nav = pass(vec![key(egui::Key::ArrowDown), key(egui::Key::Backspace)], &[Nav::Up]);
+        assert!(!nav.down && !nav.back, "the box's keys moved the menus");
+        assert!(nav.up, "the gamepad still moves them");
+        // Enter ends the typing (the box gives the keys up), and is not a choice in the menu.
+        assert!(!pass(vec![key(egui::Key::Enter)], &[]).select);
+        ctx.memory_mut(|m| m.request_focus(id));
+        let _ = pass(vec![], &[]);
+        // Escape takes the keys from the box, and only that.
+        assert!(!pass(vec![key(egui::Key::Escape)], &[]).back);
+        assert!(!ctx.memory(|m| m.has_focus(id)));
+        assert!(pass(vec![key(egui::Key::Escape)], &[]).back);
     }
 
     #[test]

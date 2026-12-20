@@ -4,6 +4,7 @@
 #[macro_use(eprintln)]
 extern crate sb4_runtime;
 
+mod cheevos;
 mod hooks;
 mod messages;
 mod remote;
@@ -1500,6 +1501,8 @@ fn main() -> ExitCode {
     }
     let image = boot::BootImage { boot_bin: &boot_bin, bi2_bin: &bi2_bin, fst_bin: &fst_bin, ios_version: ios.unwrap_or(56) };
     boot::setup(mem, &image);
+    // After the boot files are in memory: RetroAchievements reads it from the first tick.
+    cheevos::start(mem);
 
     install_functions(&sb4_code::FUNCTIONS);
     // Where a crash ends the game: on the window's thread, as every other end.

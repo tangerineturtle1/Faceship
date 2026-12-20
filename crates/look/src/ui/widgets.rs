@@ -1018,6 +1018,113 @@ pub fn path_box(ui: &Ui, cx: &Cx, rect: Rect, path: Option<&str>, hint: &str) {
     }
 }
 
+/// A one-line box the player types into, lettered in the game's font on its name plate like
+/// [`path_box`]: lit orange while the pointer is over it, with the keyboard focus band round it
+/// while it has the keys. egui's own text box does the typing (the cursor, selection, copy and
+/// paste, Tab to the next box) and draws nothing: its lettering would be egui's font, not the
+/// game's. So what it holds, the cursor and the selection are drawn here from its state.
+pub struct TextField<'a> {
+    id: Id,
+    hint: &'a str,
+    password: bool,
+    enabled: bool,
+}
+
+impl<'a> TextField<'a> {
+    /// A box known by `id`, showing `hint` while it is empty and does not have the keys.
+    pub fn new(id: Id, hint: &'a str) -> TextField<'a> {
+        TextField { id, hint, password: false, enabled: true }
+    }
+
+    /// Shows a star for each letter, and keeps the text out of the clipboard.
+    pub fn password(mut self, password: bool) -> Self {
+        self.password = password;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Draws the box over `rect` with `text` in it, typed into while it has the keys. Returns
+    /// egui's answer for it: `has_focus` while it has the keys, `lost_focus` the pass they
+    /// leave it (with Enter down, when Enter ended the typing). While it has the keys the menus
+    /// do not move with them (see [`super::typing`]).
+    #[track_caller]
+    pub fn show(self, ui: &mut Ui, cx: &Cx, rect: Rect, text: &mut String) -> egui::Response {
+        let s = cx.s;
+        let size = TEXT * s;
+        let pad = rect.height() * 0.42;
+        let inner = Rect::from_min_max(pos2(rect.left() + pad, rect.top()), pos2(rect.right() - pad, rect.bottom()));
+        // egui's box over the whole inside, so a click anywhere in it lands there; invisible.
+        let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        {
+            let visuals = edit_ui.visuals_mut();
+            visuals.selection.bg_fill = Color32::TRANSPARENT;
+            visuals.selection.stroke = egui::Stroke::NONE;
+            visuals.text_cursor.stroke = egui::Stroke::NONE;
+        }
+        let output = egui::TextEdit::singleline(text)
+            .id(self.id)
+            .password(self.password)
+            .frame(false)
+            .margin(egui::Margin::ZERO)
+            .min_size(inner.size())
+            .desired_width(inner.width())
+            .vertical_align(egui::Align::Center)
+            .text_color(Color32::TRANSPARENT)
+            .char_limit(256)
+            .interactive(self.enabled)
+            .show(&mut edit_ui);
+        let response = output.response;
+        let typing = response.has_focus();
+        if typing {
+            super::note_typing(ui.ctx());
+        }
+        if self.enabled && response.hovered() {
+            cx.hover(self.id);
+        }
+
+        let alpha = if self.enabled { 1.0 } else { 0.4 };
+        if typing {
+            focus_band(ui, cx, rect.expand(4.0 * s));
+        }
+        field(ui, cx, rect, typing || (self.enabled && response.hovered()), alpha);
+        let letters: Vec<char> = if self.password { vec!['*'; text.chars().count()] } else { text.chars().collect() };
+        if letters.is_empty() && !typing {
+            left_text(ui, cx, inner, self.hint, size, fade(color::FAINT, alpha));
+            return response;
+        }
+        let range = output.cursor_range.map(|r| (r.primary.ccursor.index, r.secondary.ccursor.index));
+        let (caret, other) = range.map_or((letters.len(), letters.len()), |(a, b)| (a.min(letters.len()), b.min(letters.len())));
+        // The part that fits, from far enough along that the cursor shows.
+        let width = |from: usize, to: usize| cx.theme.measure(Face::Body, &letters[from..to].iter().collect::<String>(), size);
+        let mut start = 0;
+        while start < caret && width(start, caret) > inner.width() {
+            start += 1;
+        }
+        let mut end = letters.len();
+        while end > caret && width(start, end) > inner.width() {
+            end -= 1;
+        }
+        let x = |at: usize| inner.left() + width(start, at.clamp(start, end));
+        let painter = ui.painter();
+        if typing && caret != other {
+            let band = Rect::from_min_max(pos2(x(caret.min(other)), inner.center().y - size * 0.55), pos2(x(caret.max(other)), inner.center().y + size * 0.55));
+            cx.theme.fill(painter, band, fade(color::CHOSEN, 0.35));
+        }
+        let shown: String = letters[start..end].iter().collect();
+        cx.theme.text(painter, Face::Body, inner.left_center(), Align2::LEFT_CENTER, &shown, size, fade(color::TEXT, alpha));
+        // The cursor blinks, as egui's own does.
+        if typing && (cx.time * 2.0) as i64 % 2 == 0 {
+            let bar = Rect::from_center_size(pos2(x(caret) + 1.0 * s, inner.center().y), vec2(2.0 * s, size * 1.1));
+            cx.theme.fill(painter, bar, color::CHOSEN);
+        }
+        response
+    }
+}
+
 /// The game's mark for a [`Check`]: a tick for good, a cross for bad, the "?" block (from the
 /// picture font) for a warning, a sparkle for a note. Drawn centred in `rect`.
 pub fn check_mark(ui: &Ui, cx: &Cx, rect: Rect, check: &Check) {

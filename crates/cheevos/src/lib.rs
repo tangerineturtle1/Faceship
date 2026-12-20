@@ -203,6 +203,44 @@ pub struct Credentials {
     pub token: String,
 }
 
+/// The file the sign-in is kept in, beside the settings (not in `settings.toml`, which the menu
+/// rewrites and players copy around): the user name, then the token, a line each.
+pub const CREDENTIALS_FILE: &str = "retroachievements";
+
+impl Credentials {
+    /// The sign-in kept in `dir`, if there is one.
+    pub fn load(dir: &std::path::Path) -> Option<Credentials> {
+        let text = std::fs::read_to_string(dir.join(CREDENTIALS_FILE)).ok()?;
+        let mut lines = text.lines().map(str::trim);
+        let (username, token) = (lines.next()?, lines.next()?);
+        (!username.is_empty() && !token.is_empty()).then(|| Credentials { username: username.into(), token: token.into() })
+    }
+
+    /// Keeps the sign-in in `dir`, readable by its owner only where the system has such a thing.
+    pub fn save(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(CREDENTIALS_FILE);
+        let part = dir.join(format!("{CREDENTIALS_FILE}.part"));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&part)?;
+        writeln!(file, "{}\n{}", self.username, self.token)?;
+        file.sync_all()?;
+        std::fs::rename(part, path)
+    }
+
+    /// Signs out: forgets the sign-in kept in `dir`.
+    pub fn forget(dir: &std::path::Path) -> std::io::Result<()> {
+        match std::fs::remove_file(dir.join(CREDENTIALS_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Signs in with a user name and password, for the launcher, and returns the token to keep in
 /// place of the password (which is not kept). Waits for the server, up to a minute.
 pub fn sign_in_with_password(
@@ -485,6 +523,24 @@ mod tests {
         // SAFETY: the client's own callback, as rcheevos calls it.
         let n = unsafe { read_memory(0x10, buf.as_mut_ptr(), 4, client.raw) };
         assert_eq!((n, buf), (4, [0x10, 0x11, 0x12, 0x13]));
+    }
+
+    #[test]
+    fn credentials_are_kept_and_forgotten() {
+        let dir = std::env::temp_dir().join(format!("sb4-cheevos-test-{}", std::process::id()));
+        let kept = Credentials { username: "Mario".into(), token: "abc123".into() };
+        kept.save(&dir).unwrap();
+        assert_eq!(Credentials::load(&dir), Some(kept));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(CREDENTIALS_FILE)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "readable by others: {mode:o}");
+        }
+        Credentials::forget(&dir).unwrap();
+        assert_eq!(Credentials::load(&dir), None);
+        Credentials::forget(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

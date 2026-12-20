@@ -20,6 +20,8 @@ sb4-formats = { path = "../crates/formats" }
 sb4-hd = { path = "../crates/hd" }
 # Extracting the game from the player's disc image (Extract Disc on the Game Files screen).
 sb4-disc = { path = "../crates/disc" }
+# Signing in to RetroAchievements (the RetroAchievements screen); the game reads the sign-in it keeps.
+sb4-cheevos = { path = "../crates/cheevos" }
 # Which device is in use, told the way the game tells it (`sb4_input::device`).
 sb4-input = { path = "../crates/input" }
 # Drawn through wgpu restricted to Vulkan, or to Metal on macOS, where eframe has no Vulkan (see `app::run`).

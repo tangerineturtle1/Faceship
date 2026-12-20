@@ -22,6 +22,8 @@ pub enum Screen {
     Music,
     /// Checking GitHub for a new version, and installing it.
     Updates,
+    /// Signing in to RetroAchievements, for the game to earn achievements with.
+    Achievements,
 }
 
 impl Screen {
@@ -36,6 +38,7 @@ impl Screen {
             "game" | "files" | "game-files" => (Screen::Files, None),
             "music" | "jukebox" => (Screen::Music, None),
             "updates" | "update" => (Screen::Updates, None),
+            "achievements" | "retroachievements" | "cheevos" => (Screen::Achievements, None),
             "settings" => (Screen::Settings, None),
             other => (Screen::Settings, Some(Tab::from_name(other).filter(|t| settings_tabs().contains(t))?)),
         })
@@ -171,9 +174,11 @@ pub struct State {
     /// The world sky behind the screens.
     pub sky: Sky,
     /// The menu cursor of each screen.
-    pub cursors: [usize; 5],
+    pub cursors: [usize; 6],
     /// Checking for and installing new versions.
     pub updates: crate::updates::Updates,
+    /// The RetroAchievements sign-in, and one being made.
+    pub cheevos: crate::cheevos::Cheevos,
     pub focus: Focus,
     /// The panel row the keyboard or gamepad is on, and how many rows the panel had last frame.
     pub row: usize,
@@ -358,8 +363,9 @@ impl State {
                 to: 0,
                 since: -SKY_FADE,
             },
-            cursors: [0; 5],
+            cursors: [0; 6],
             updates,
+            cheevos: crate::cheevos::Cheevos::new(Settings::default_dir()),
             focus: Focus::Menu,
             row: 0,
             row_count: 0,
@@ -1164,6 +1170,8 @@ mod tests {
         assert_eq!(Screen::from_name("Music"), Some((Screen::Music, None)));
         assert_eq!(Screen::from_name("title"), Some((Screen::Home, None)));
         assert_eq!(Screen::from_name("Updates"), Some((Screen::Updates, None)));
+        assert_eq!(Screen::from_name("RetroAchievements"), Some((Screen::Achievements, None)));
+        assert_eq!(Screen::from_name("cheevos"), Some((Screen::Achievements, None)));
         assert_eq!(
             Screen::from_name("controls"),
             Some((Screen::Settings, Some(Tab::Controls)))

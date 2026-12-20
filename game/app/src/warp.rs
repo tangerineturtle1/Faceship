@@ -147,10 +147,14 @@ fn call(c: &mut Cpu, f: fn(&mut Cpu), r3: u32, r4: u32) -> u32 {
     c.r[3]
 }
 
-/// The main loop's frame: the game's own, then what the options ask for when due.
+/// The main loop's frame: the game's own, then RetroAchievements, then what the options ask for
+/// when due.
 #[unsafe(no_mangle)]
 pub fn hle_frame_loop(c: &mut Cpu) {
     orig_fn_804b6a70(c);
+    // The one place the main loop's tick is seen from: RetroAchievements checks its achievements
+    // here too, with the tick's memory settled.
+    crate::cheevos::tick();
     if !ACTIVE.load(Ordering::Relaxed) {
         return;
     }

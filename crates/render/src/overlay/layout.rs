@@ -299,6 +299,40 @@ pub fn fps_counter(art: &Art, view: &View, fps: f32) -> Vec<Instance> {
     q.out
 }
 
+/// Notices (see [`crate::notice`]): each a plate like the developer panel's, at the top of the
+/// picture and in the middle, with a heading in the game's star yellow over a line in white.
+/// `shown` is the notices, oldest on top, each with its opacity, 0 to 1.
+pub fn notices(art: &Art, view: &View, shown: &[(&str, &str, f32)]) -> Vec<Instance> {
+    let mut q = Quads::new(art);
+    let [px0, py0, px1, py1] = view.picture;
+    let row = ((py1 - py0) / 28.0).round().max(12.0);
+    let font = &art.body;
+    let scale = row * 0.96 / font.cell_height;
+    let shade = (row * 0.07).max(1.0).round();
+    let pad = 0.7 * row;
+    let mut top = (py0 + 0.11 * (py1 - py0)).round();
+    for &(heading, body, alpha) in shown {
+        let faded = |c: Rgba| [c[0], c[1], c[2], (f32::from(c[3]) * alpha.clamp(0.0, 1.0)).round() as u8];
+        let width = text_width(font, heading, scale, false).max(text_width(font, body, scale, false)) + 2.0 * pad;
+        let left = ((px0 + px1 - width) / 2.0).round();
+        let bottom = top + 2.0 * row + 2.0 * (pad * 0.6);
+        let plate = faded([12, 20, 54, PLATE_ALPHA.saturating_add(60)]);
+        q.boxed(left, top, left + width, bottom, &art.plate, row * 0.8, plate, plate);
+        if let Some(outline) = &art.outline {
+            let line = faded([150, 176, 255, 150]);
+            q.boxed(left, top, left + width, bottom, outline, row * 0.8, line, line);
+        }
+        let mut y = top + pad * 0.6;
+        for (text, color) in [(heading, YELLOW), (body, [255; 4])] {
+            q.text(font, text, left + pad + shade, y + shade, scale, Align::Left, faded([0, 0, 0, 215]), faded([0, 0, 0, 215]), false);
+            q.text(font, text, left + pad, y, scale, Align::Left, faded(color), faded(BLACK), false);
+            y += row;
+        }
+        top = (bottom + 0.35 * row).round();
+    }
+    q.out
+}
+
 /// How much of the scene the developer panel's plate hides, of 255: the game is seen through it.
 const PLATE_ALPHA: u8 = 138;
 

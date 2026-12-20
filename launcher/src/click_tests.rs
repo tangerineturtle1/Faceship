@@ -78,6 +78,8 @@ impl Harness {
         // Start from known settings whatever monitors this machine has.
         harness.state.settings = Settings::default();
         harness.state.saved = Settings::default();
+        // The sign-in is kept in the test folder, never read from or written to the player's.
+        harness.state.cheevos = crate::cheevos::Cheevos::new(harness.game.join("launcher"));
         harness.frame(vec![]);
         harness.frame(vec![]);
         harness
@@ -233,6 +235,11 @@ fn home_menu_opens_the_right_screens() {
     h.click(Id::new("music_menu").with(2usize));
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(4));
+    assert_eq!(h.state.screen, Screen::Achievements);
+    // Not signed in: User Name, Password, Sign In, Back.
+    h.click(Id::new("achievements_menu").with(3usize));
+    assert_eq!(h.state.screen, Screen::Home);
+    h.click(home(5));
     assert_eq!(h.state.screen, Screen::Updates);
     // Back is the last line of the Updates menu: Check, Update Now, the three settings, the two
     // things an update builds, Back.
@@ -241,7 +248,7 @@ fn home_menu_opens_the_right_screens() {
     assert!(!h.state.want_play);
     h.click(home(0));
     assert!(h.state.want_play);
-    h.click(home(5));
+    h.click(home(6));
     assert!(h.state.want_quit);
 }
 
@@ -284,17 +291,82 @@ fn the_keys_move_through_menus_and_pages() {
     assert_eq!(h.state.screen, Screen::Home);
     // On Home, Escape goes to Quit, and Escape on Quit quits.
     h.key(Key::Escape);
-    assert_eq!(h.state.cursors[0], 5);
+    assert_eq!(h.state.cursors[0], 6);
     assert!(!h.state.want_quit);
     h.key(Key::Escape);
     assert!(h.state.want_quit);
+}
+
+/// Typing goes into the RetroAchievements boxes, not to the menus: letters, arrows and
+/// Backspace are the box's; Enter goes from the user name to the password; Escape leaves the box
+/// first and the screen after. No sign-in is sent.
+#[test]
+fn the_retroachievements_boxes_take_the_keys_while_typing() {
+    let mut h = Harness::new("cheevos");
+    let line = |i: usize| Id::new("achievements_menu").with(i);
+    h.click(Id::new("home_menu").with(4usize));
+    assert_eq!(h.state.screen, Screen::Achievements);
+    let has_focus = |h: &Harness, name: &str| h.ctx.memory(|m| m.has_focus(Id::new(name)));
+    // Clicking the box gives it the keys.
+    h.click(Id::new("cheevos_user"));
+    assert!(has_focus(&h, "cheevos_user"));
+    h.frame(vec![Event::Text("Ma rio".into())]);
+    h.pointer_away();
+    for key in [Key::Backspace, Key::ArrowLeft] {
+        h.key(key);
+        assert_eq!(h.state.screen, Screen::Achievements, "{key:?} went back");
+    }
+    h.frame(vec![Event::Text(" ".into())]);
+    assert_eq!(h.state.cursors[Screen::Achievements.index()], 0, "the keys moved the menu");
+    // Backspace took the last letter, Left moved the cursor before the "i", the space went in there.
+    assert_eq!(h.state.cheevos.user, "Ma r i");
+    // Sign In waits for a password.
+    h.click(line(2));
+    assert!(!h.state.cheevos.busy());
+
+    // The menu's Password line gives that box the keys, and Enter in the user name does too.
+    h.click(line(1));
+    assert!(has_focus(&h, "cheevos_password"));
+    h.click(line(0));
+    assert!(has_focus(&h, "cheevos_user"));
+    h.key(Key::Enter);
+    assert!(has_focus(&h, "cheevos_password"));
+    h.frame(vec![Event::Text("hunter2".into())]);
+    assert!(!h.state.cheevos.busy());
+
+    // Escape leaves the box and stays; the next one goes Home, and the typed password goes.
+    h.key(Key::Escape);
+    assert!(!has_focus(&h, "cheevos_password"));
+    assert_eq!(h.state.screen, Screen::Achievements);
+    h.key(Key::Escape);
+    assert_eq!(h.state.screen, Screen::Home);
+    assert!(!h.state.cheevos.can_sign_in());
+}
+
+/// Signed in, the screen has Sign Out and Back; Sign Out forgets the kept sign-in.
+#[test]
+fn signing_out_forgets_the_kept_sign_in() {
+    let mut h = Harness::new("cheevos-out");
+    let dir = h.state.cheevos.dir.clone();
+    sb4_cheevos::Credentials { username: "Mario".into(), token: "t0k3n".into() }.save(&dir).unwrap();
+    h.state.cheevos = crate::cheevos::Cheevos::new(dir.clone());
+    h.click(Id::new("home_menu").with(4usize));
+    assert_eq!(h.state.screen, Screen::Achievements);
+    assert!(h.ctx.read_response(Id::new("cheevos_user")).is_none(), "no boxes while signed in");
+    h.click(Id::new("achievements_menu").with(0usize));
+    assert_eq!(h.state.cheevos.signed_in, None);
+    assert_eq!(sb4_cheevos::Credentials::load(&dir), None);
+    // Signed out, the boxes are back, and Back is the fourth line.
+    assert!(h.ctx.read_response(Id::new("cheevos_user")).is_some());
+    h.click(Id::new("achievements_menu").with(3usize));
+    assert_eq!(h.state.screen, Screen::Home);
 }
 
 /// A harness on the Updates screen, in a made-up state that never talks to GitHub.
 fn updates_harness(name: &str, state: &str) -> Harness {
     let mut h = Harness::new(name);
     assert!(crate::updates::pretend(&mut h.state.updates, state));
-    h.click(Id::new("home_menu").with(4usize));
+    h.click(Id::new("home_menu").with(5usize));
     assert_eq!(h.state.screen, Screen::Updates);
     h
 }
@@ -1256,21 +1328,21 @@ fn a_menus_bar_stays_where_the_pointer_left_it() {
     }
     // Escape goes to Quit; pointed away from it, Escape goes back to it instead of quitting.
     h.key(Key::Escape);
-    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(5), false));
+    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(6), false));
     h.hover(item(0));
     h.pointer_away();
     h.frame(vec![]);
     assert_eq!(bar_on(&h, "home_menu"), Some(0));
     h.key(Key::Escape);
-    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(5), false));
+    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(6), false));
     h.key(Key::Escape);
     assert!(h.state.want_quit);
     h.state.want_quit = false;
     // With the pointer only resting on Quit, the first Escape goes there and the second quits.
     h.hover(item(0));
-    h.hover(item(5));
+    h.hover(item(6));
     h.key(Key::Escape);
-    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(5), false));
+    assert_eq!((bar_on(&h, "home_menu"), h.state.want_quit), (Some(6), false));
     h.key(Key::Escape);
     assert!(h.state.want_quit);
     h.state.want_quit = false;
@@ -1837,7 +1909,7 @@ fn sweep_launcher(h: &mut Harness) -> Vec<Short> {
     .filter(|(tab, _)| crate::state::settings_tabs().contains(tab))
     .collect();
     for size in WINDOW_SIZES {
-        for screen in [Screen::Home, Screen::Files, Screen::Music, Screen::Updates] {
+        for screen in [Screen::Home, Screen::Files, Screen::Music, Screen::Updates, Screen::Achievements] {
             h.state.screen = screen;
             found.extend(watched(h, size, &format!("{screen:?}")));
         }
@@ -2092,6 +2164,16 @@ fn sweep_states(h: &mut Harness) -> Vec<Short> {
         h.state.settings.vr.curve = ScreenCurve::AroundYou;
         found.extend(look_at(h, "Widest VR screen", At::Page(Tab::Vr, &[])));
     }
+
+    // RetroAchievements: signed in under the longest name the site allows, and a sign-in refused.
+    reset(h);
+    h.state.cheevos.signed_in = Some("WWWWWWWWWWWWWWWWWWWW".into());
+    found.extend(look_at(h, "Signed in to RetroAchievements", At::Screen(Screen::Achievements)));
+    reset(h);
+    h.state.cheevos.signed_in = None;
+    h.state.cheevos.error = Some("Invalid User/Password combination. Please try again".into());
+    found.extend(look_at(h, "RetroAchievements sign-in refused", At::Screen(Screen::Achievements)));
+    h.state.cheevos.error = None;
 
     // Every state of updating, on its screen and on Home.
     for name in [
