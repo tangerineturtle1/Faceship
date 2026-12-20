@@ -102,6 +102,8 @@ pub struct Overlay {
     /// The pixels per point it was last drawn at on the window and on the headset's screen, and
     /// when.
     menu_scales: [Option<(f32, Instant)>; 2],
+    /// Notices on screen (see [`crate::notice`]): drawn whatever the mode.
+    notices: crate::notice::Shown,
 }
 
 /// A surface that has not drawn the settings menu for this long no longer decides its size.
@@ -145,6 +147,7 @@ impl Overlay {
             painter_failed: false,
             textures: Vec::new(),
             menu_scales: [None; 2],
+            notices: crate::notice::Shown::default(),
         };
         overlay.set_mode(mode);
         overlay
@@ -209,9 +212,20 @@ impl Overlay {
         self.mode == PerformanceOverlay::Dev && self.measuring()
     }
 
-    /// Whether the overlay is on and can be drawn.
+    /// Whether the overlay draws over the picture: the frame-rate counter or the developer
+    /// panel, or a notice.
     pub fn drawing(&self) -> bool {
+        self.performance_ready() || self.notices_ready()
+    }
+
+    /// Whether the frame-rate counter or the developer panel is on and can be drawn.
+    fn performance_ready(&self) -> bool {
         self.measuring() && matches!(self.state, State::Ready(_))
+    }
+
+    /// Whether there are notices and the lettering to draw them.
+    fn notices_ready(&self) -> bool {
+        !self.notices.is_empty() && matches!(self.state, State::Ready(_))
     }
 
     pub fn set_mode(&mut self, mode: PerformanceOverlay) {
@@ -277,6 +291,10 @@ impl Overlay {
     /// changed of the settings menu's pictures.
     pub fn poll(&mut self, gpu: &Gpu, alloc: &mut Allocator, setup: vk::CommandBuffer) {
         self.poll_menu(gpu, alloc, setup);
+        if !self.notices.is_empty() {
+            // A notice needs the game's lettering, as the counter does.
+            self.load_art();
+        }
         let State::Loading(rx) = &self.state else { return };
         let art = match rx.try_recv() {
             Ok(art) => art,
@@ -383,13 +401,19 @@ impl Overlay {
     /// drawn; if so the canvas is left a colour attachment, and if not, as it was.
     pub fn record(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, mut canvas: Canvas, facts: &Facts) -> Result<bool> {
         let view = View { width: canvas.extent.width as f32, height: canvas.extent.height as f32, picture: facts.picture };
-        let performance = self.drawing();
+        let performance = self.performance_ready();
         let menu = self.menu_ready();
-        if !performance && !menu {
+        let notices = self.notice_instances(&view);
+        if !performance && !menu && notices.is_empty() {
             return Ok(false);
         }
         if performance {
-            self.record_performance(gpu, cmd, slot, &canvas, view, facts)?;
+            self.record_performance(gpu, cmd, slot, &canvas, view, facts, &notices)?;
+        } else if !notices.is_empty() {
+            let State::Ready(drawer) = &mut self.state else { unreachable!("notices are laid out only with the art ready") };
+            drawer.draw(gpu, cmd, slot, &canvas, [&[], &[], &notices])?;
+        }
+        if performance || !notices.is_empty() {
             // The settings menu is drawn over it, in a pass of its own.
             canvas.before = Some(attachment());
         }
@@ -412,8 +436,20 @@ impl Overlay {
         page.patches.iter().map(place).collect()
     }
 
-    /// Draws the frame-rate counter or the developer panel on `canvas`.
-    fn record_performance(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, canvas: &Canvas, view: View, facts: &Facts) -> Result<()> {
+    /// The notices to draw now, laid out for `view`: none while there are none, or no lettering yet.
+    fn notice_instances(&mut self, view: &View) -> Vec<Instance> {
+        if !self.notices_ready() {
+            return Vec::new();
+        }
+        let shown = self.notices.update(Instant::now());
+        let State::Ready(drawer) = &self.state else { return Vec::new() };
+        let lines: Vec<_> = shown.iter().map(|(notice, alpha)| (notice.heading.as_str(), notice.body.as_str(), *alpha)).collect();
+        layout::notices(&drawer.art, view, &lines)
+    }
+
+    /// Draws the frame-rate counter or the developer panel on `canvas`, and `notices` with them.
+    #[allow(clippy::too_many_arguments)]
+    fn record_performance(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, slot: usize, canvas: &Canvas, view: View, facts: &Facts, notices: &[Instance]) -> Result<()> {
         if self.shown != Some((view, self.mode)) || self.refreshed.elapsed() >= REFRESH {
             self.refresh(gpu, facts);
             self.graph.clear();
@@ -440,7 +476,7 @@ impl Overlay {
             };
         }
         let graph = &self.graph;
-        drawer.draw(gpu, cmd, slot, canvas, [&self.text, graph, &[]])
+        drawer.draw(gpu, cmd, slot, canvas, [&self.text, graph, notices])
     }
 
     /// Draws the settings menu, if open, over the whole of `canvas` (the game's picture on the

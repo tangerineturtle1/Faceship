@@ -1,6 +1,7 @@
-//! The launcher's screens: Home, Game Files, Settings, Music and Updates. Each is laid out the same way:
-//! the game's logo at the top left with the launcher's name under it, a big menu down the left,
-//! a framed panel on the right, and the version and button hints along the bottom.
+//! The launcher's screens: Home, Game Files, Settings, Music, Updates and RetroAchievements (the
+//! last two in `crate::updates` and `crate::cheevos`). Each is laid out the same way: the game's
+//! logo at the top left with the launcher's name under it, a big menu down the left, a framed
+//! panel on the right, and the version and button hints along the bottom.
 //!
 //! The arrow keys (or the gamepad) move the menu cursor, Enter (A) chooses, Escape (B) goes
 //! back. On the Settings screen choosing a page moves into the panel, and on the Music screen Right
@@ -62,6 +63,7 @@ impl State {
                 Screen::Settings => self.draw_settings(ui, cx, &l, nav),
                 Screen::Music => self.draw_music(ui, cx, &l, nav),
                 Screen::Updates => self.draw_updates(ui, cx, &l, nav),
+                Screen::Achievements => self.draw_achievements(ui, cx, &l, nav),
             }
         }
         self.draw_footer(ui, cx, &l);
@@ -235,12 +237,13 @@ impl State {
     // -----------------------------------------------------------------------------------------
 
     fn draw_home(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
-        const QUIT: usize = 5;
+        const QUIT: usize = 6;
         let items = [
             MenuItem::new("Play").silent(),
             MenuItem::new("Game Files"),
             MenuItem::new("Settings"),
             MenuItem::new("Music"),
+            MenuItem::new("RetroAchievements"),
             MenuItem::new("Check for Updates"),
             MenuItem::new("Quit").back(),
         ];
@@ -264,7 +267,8 @@ impl State {
             Some(1) => self.go(Screen::Files, cx.time),
             Some(2) => self.go(Screen::Settings, cx.time),
             Some(3) => self.go(Screen::Music, cx.time),
-            Some(4) => self.go(Screen::Updates, cx.time),
+            Some(4) => self.go(Screen::Achievements, cx.time),
+            Some(5) => self.go(Screen::Updates, cx.time),
             Some(QUIT) => self.want_quit = true,
             _ => {}
         }

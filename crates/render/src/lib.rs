@@ -15,6 +15,7 @@ mod hold;
 pub mod hdr;
 mod interpolate;
 mod moved;
+pub mod notice;
 mod overlay;
 mod painter;
 mod pairer;

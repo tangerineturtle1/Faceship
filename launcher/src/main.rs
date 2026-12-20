@@ -40,10 +40,10 @@ sb4-launcher [options]: the FaceShip launcher
 
 Options for scripted screenshots:
   --screenshot <file.png>        save a picture of the window, then quit
-  --page <name>                  open on a screen: home, files, music, updates, settings, or a
-                                 settings page: display, graphics, audio, controls, vr; or
-                                 playing, the screen shown while the game runs (without
-                                 starting it)
+  --page <name>                  open on a screen: home, files, music, updates, achievements,
+                                 settings, or a settings page: display, graphics, audio,
+                                 controls, vr; or playing, the screen shown while the game
+                                 runs (without starting it)
   --updates-state <name>         show the Updates screen in a state that is hard to reach:
                                  uptodate, norelease, available, changes, checking, updating,
                                  done, failed, offline, signin, interrupted, notcheckout

@@ -7,6 +7,7 @@
 pub mod app;
 pub mod audio;
 pub mod capture;
+pub mod cheevos;
 pub mod extract;
 pub mod icns;
 #[cfg(test)]
