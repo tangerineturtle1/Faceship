@@ -32,8 +32,18 @@ mod unix {
     fn load() -> Result<Loaded, String> {
         let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(LIBRARY))).filter(|path| path.is_file());
         // SAFETY: SDL's constructors do nothing that could not be done at any time.
+        // One beside the program that cannot be loaded (the build's copy of Debian's SDL needs
+        // libraries, such as libsndio, that other distributions do not install) gives way to
+        // the system's, rather than stopping a program that has a working SDL to hand.
+        let beside = beside.and_then(|path| match unsafe { libloading::Library::new(&path) } {
+            Ok(library) => Some(library),
+            Err(e) => {
+                eprintln!("[sdl] {}: {e}; using the system's SDL 3 instead", path.display());
+                None
+            }
+        });
         let library = match beside {
-            Some(path) => unsafe { libloading::Library::new(&path) }.map_err(|e| format!("{}: {e}", path.display()))?,
+            Some(library) => library,
             None => unsafe { libloading::Library::new(LIBRARY) }
                 .map_err(|e| format!("SDL 3 is not installed ({LIBRARY}: {e}); install your distribution's SDL 3 package (libsdl3, SDL3)"))?,
         };
