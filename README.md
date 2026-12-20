@@ -39,6 +39,9 @@ same.
   pad, the mouse or a VR headset's controllers (Co-Star Mode).
 - **In the game.** A settings menu (F2) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept.
+- **Achievements.** RetroAchievements in Casual mode: sign in from the launcher with your
+  RetroAchievements account, and the game earns the achievements of the set players earn in
+  Dolphin, each shown over the game as it unlocks.
 - **VR.** A theater mode through OpenXR: the game on a big screen in a room of its own.
 - **The launcher.** Dressed in the game's own graphics, music and sounds (read from your files
   at run time), with every setting, the controls, the game files, the saves and updates.

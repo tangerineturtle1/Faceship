@@ -4516,6 +4516,52 @@ does (`game/app/src/text.rs`, hook `text_appear` at 80466870):
   letters, the bank Toad), which either use the same routine and follow the setting, or do not appear
   letter by letter.
 
+## RetroAchievements
+
+The game earns RetroAchievements in Casual mode, with the achievement set players earn in Dolphin
+(RetroAchievements' game 190: 100 achievements, and the sets that come with it). It is off until
+the player signs in from the launcher's RetroAchievements screen.
+
+- **rcheevos** (`crates/cheevos`): RetroAchievements' own library, v12.5.0 (MIT), vendored in
+  `crates/cheevos/rcheevos` and built with the `cc` crate: `rc_client` and the runtime, without
+  `rc_libretro`, the RAIntegration toolkit for achievement authors, and the disc hashing (only
+  rhash's MD5, which the runtime uses). `sb4_cheevos::Client` wraps `rc_client`; its requests go
+  out on a thread each with ureq (https only, 15 s to connect, 30 s in all, 16 MB at most), with a
+  User-Agent naming FaceShip, its version and system, and rcheevos, as RetroAchievements asks of
+  every client.
+- **Casual only.** RetroAchievements takes unlocks from native ports and recompilations in Casual
+  mode, not Hardcore, so hardcore is turned off before anything is sent. Fast-forward, which
+  Hardcore would forbid, stays.
+- **Memory.** The set's conditions read the console's memory by the Wii's physical addresses:
+  rcheevos' Wii map (MEM1 from 0 for 24 MB, unused to `0x1000_0000`, MEM2 for 64 MB) is the
+  runtime's layout as it is, so the reader is `Mem::bytes`, with nothing outside MEM1 and MEM2.
+- **The game is not hashed.** rcheevos identifies a Wii disc by an MD5 that takes in its update
+  partition, which the extracted files (and WBFS images) do not have. FaceShip runs one disc,
+  which `sb4 recompile` checks, so `sb4_cheevos::GAME_HASH` is the hash RetroAchievements lists
+  for Super Mario Galaxy 2 (USA) (En,Fr,Es).
+- **When.** `rc_client_do_frame` once a tick of the game's main loop, after the game's own
+  (`hle_frame_loop`, `GameSystem::frameLoop` at `804b6a70`), so every condition sees one settled
+  tick. While the clock is held (the settings menu, the window in the background) the main loop
+  does not run, and the `cheevos` thread calls `rc_client_idle` once a second instead. A restart
+  starts a new process, which signs in again.
+- **Unlocks** are shown as notices (`sb4_render::notice`): a heading and a line on a plate at the
+  top of the picture, six seconds each, the last 0.6 s fading, at most three at once, drawn by
+  the overlay in the game's lettering whether the frame-rate counter is on or not, and counted
+  where the overlay is (the HDR interface layer, the HUD-less copy for frame generation). The
+  log has every event, and what the player is doing as RetroAchievements shows it (rich
+  presence), when it changes.
+- **Signing in** (`launcher/src/cheevos.rs`): the user name and password go to RetroAchievements
+  once, from a thread of their own, and the password is not kept, not even in its box once sent.
+  The token RetroAchievements answers with is kept in `retroachievements` beside the settings
+  (not in `settings.toml`, which the menu rewrites and players copy around), readable by its
+  owner only on Unix; Sign Out deletes it. The game reads it at start. The two boxes are
+  `sb4_look::ui::widgets::TextField`, egui's text box drawn in the game's lettering; while one
+  has the keys, the keyboard does not move the menus (`sb4_look::ui::typing`), and the first
+  Escape leaves the box, the second the screen.
+- **Measured** (RX 9070 XT, Bazzite): signed in, the set loaded (100 achievements, 1018 points,
+  and a 49-achievement set beside it), two achievements unlocked in play, and rich
+  presence "In menus" at the title screen.
+
 ## Cutscene skip: looked for, not built
 
 Fast-forward is what gets through cutscenes. A true skip was looked for in the game's code and

@@ -170,6 +170,17 @@ impl Client {
         unsafe { rc_client_reset(self.raw) };
     }
 
+    /// What the achievement set says the player is doing, made from the game's memory as of the
+    /// last tick ("Mario is exploring Sky Station"): what RetroAchievements shows on the player's
+    /// page. Empty before the game's set is loaded, or if it has none.
+    pub fn rich_presence(&self) -> String {
+        let _one = self.calls.lock().unwrap();
+        let mut buffer = [0 as c_char; 256];
+        // SAFETY: a live client; rcheevos writes at most `buffer.len()` bytes, terminated.
+        unsafe { rc_client_get_rich_presence_message(self.raw, buffer.as_mut_ptr(), buffer.len()) };
+        text(buffer.as_ptr())
+    }
+
     /// What happened since the last call.
     pub fn take_events(&self) -> Vec<Event> {
         std::mem::take(&mut *self.shared().events.lock().unwrap())

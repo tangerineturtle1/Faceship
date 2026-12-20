@@ -181,4 +181,5 @@ unsafe extern "C" {
     pub fn rc_client_do_frame(client: *mut rc_client_t);
     pub fn rc_client_idle(client: *mut rc_client_t);
     pub fn rc_client_reset(client: *mut rc_client_t);
+    pub fn rc_client_get_rich_presence_message(client: *mut rc_client_t, buffer: *mut c_char, size: usize) -> usize;
 }

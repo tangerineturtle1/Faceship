@@ -13,6 +13,8 @@ static CLIENT: OnceLock<Client> = OnceLock::new();
 /// How often events are shown, and the session kept alive while the game is held.
 const POLL: Duration = Duration::from_millis(250);
 const IDLE_EVERY: u32 = 4;
+/// How often what the player is doing is looked at, for the log: every 5 s.
+const RICH_PRESENCE_EVERY: u32 = 20;
 
 /// Signs in with the sign-in the launcher kept, if any, and starts the thread that shows what
 /// happens. The achievements read `mem` by physical address, as rcheevos' Wii map has it.
@@ -37,14 +39,26 @@ pub fn start(mem: Mem) {
     }
     let spawned = std::thread::Builder::new().name("cheevos".into()).spawn(|| {
         let client = CLIENT.get().expect("set above");
-        for n in 1u32.. {
+        let mut presence = String::new();
+        let mut n = 0u32;
+        loop {
             std::thread::sleep(POLL);
+            n = n.wrapping_add(1);
             // Held, the game's loop does not run: rcheevos is kept going from here instead.
-            if n % IDLE_EVERY == 0 && sb4_runtime::clock::is_held() {
+            if n.is_multiple_of(IDLE_EVERY) && sb4_runtime::clock::is_held() {
                 client.idle();
             }
             for event in client.take_events() {
                 show(event);
+            }
+            // What RetroAchievements shows of the game on the player's page, in the log when it
+            // changes: it is made from the game's memory, so it shows the addresses read right.
+            if n.is_multiple_of(RICH_PRESENCE_EVERY) {
+                let now = client.rich_presence();
+                if !now.is_empty() && now != presence {
+                    eprintln!("[cheevos] now: {now}");
+                    presence = now;
+                }
             }
         }
     });
