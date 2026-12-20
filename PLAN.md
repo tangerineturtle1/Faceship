@@ -3343,7 +3343,8 @@ does, the Windows code is kept as it was and Linux has a branch of its own:
 
 - **SDL 3, loaded at run time** (`crates/sdl`). The game's window, sound and gamepads, and the
   launcher's sound and screens, go through the system's `libSDL3.so.0` (3.2 or newer). It is
-  opened with `dlopen` (one beside the program first), never linked, so nothing of SDL is needed
+  opened with `dlopen` (one beside the program first; if that one does not load, say because it
+  needs a library the system lacks, the log says so and the system's is opened instead), never linked, so nothing of SDL is needed
   to build. SDL's video is started on the thread that draws the window (SDL takes that one as its
   main thread). Its other parts (sound, gamepads) start from any thread, one at a time. Gamepad
   events are left off for the window's event loop, and the gamepad thread updates the pads

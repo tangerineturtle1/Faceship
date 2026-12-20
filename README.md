@@ -50,13 +50,13 @@ has no use for.
 
 | | Windows 10 and 11, x64 | Linux, x86-64 (experimental) | macOS, Apple Silicon (experimental) |
 |---|---|---|---|
-| Where it stands | played through | builds and passes its tests; the game runs headless; run with a window by a contributor, on one AMD card, to the title screen and the intro | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
+| Where it stands | played through | builds and passes its tests; the game runs headless; run with a window by a contributor, on one AMD card, to the title screen and the intro; on a second (RX 9070 XT, Bazzite), with sound, a pad and the HD pack | the tools build; built and run with a stand-in for the game's code; the full game not yet run on a Mac |
 | Setup program | run from a disc's files to a built launcher | run up to the build, under WSL | built on GitHub; not yet run |
 | Path tracing | yes | with the port's own denoiser; not yet seen on a Linux GPU | no (MoltenVK has no ray tracing) |
 | DLSS, FSR 3, XeSS, frame generation | yes | no | no |
 | NVIDIA Reflex | yes | where NVIDIA's driver offers it | a Low latency mode in its place |
 | HDR | yes | KDE Plasma 6 on Wayland, or gamescope | through EDR, on screens that have it |
-| HD texture pack builder | yes | not yet tried (`sb4 build --no-hd` leaves it out) | through Metal; not yet tried |
+| HD texture pack builder | yes | built on one AMD card (RX 9070 XT, Mesa 25.2: 3400 textures in 37 min) | through Metal; not yet tried |
 | VR | yes | not tried with a headset | no |
 
 The game needs a GPU with Vulkan 1.3: on macOS through MoltenVK. The launcher draws with Vulkan
@@ -379,7 +379,9 @@ sudo pacman -S --needed vulkan-icd-loader sdl3               # Arch, with vulkan
 None of that is needed for the build, only to run, and the SDL package not at all: where the
 system has no SDL 3 (Ubuntu 24.04), the build puts Debian 13's `libSDL3.so.0` (SDL
 3.2.10, from deb.debian.org, checked against its SHA-256) beside the programs, where they look
-first. That build of SDL needs glibc 2.38 or newer: on an older system (Ubuntu 22.04, Debian
+first. That build of SDL needs `libsndio.so.7`, which Ubuntu, Fedora and Bazzite do not install
+(where it does not load, the programs say so in their log and load the system's SDL 3 instead),
+and glibc 2.38 or newer: on an older system (Ubuntu 22.04, Debian
 12) it does not load, the build says so, and SDL 3 has to be built from its source. On SteamOS nothing is installed into the system at all: its files are read-only and an
 update would wipe them.
 
@@ -547,10 +549,10 @@ Known gaps:
 
 - In the HD pack, the textures whose smaller mip levels are painted to change with distance
   (cloud layers, lava, some grass) still show their originals.
-- On Linux, the game has been seen on one PC with a GPU, to the title screen and the intro; its
-  sound and pads have not been reported on; the HD texture pack builder has not been tried
-  (build with `sb4 build --no-hd`); VR has not been tried with a headset; and HDR needs KDE
-  Plasma 6 on Wayland or gamescope.
+- On Linux, the game has been seen on two PCs with AMD cards: on one to the title screen and the
+  intro, on the other (RX 9070 XT, Bazzite) with its sound, a pad and the HD texture pack, which
+  was built there; VR has not been tried with a headset; and HDR needs KDE Plasma 6 on Wayland
+  or gamescope.
 - On macOS there is no path tracing, upscaler or VR; a Low latency mode stands in for Reflex, and
   HDR goes through EDR. `sb4 build` makes `FaceShip.app`, which has not yet been tried on another
   Mac.
