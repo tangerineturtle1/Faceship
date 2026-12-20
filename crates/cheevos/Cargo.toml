@@ -1,0 +1,12 @@
+[package]
+name = "sb4-cheevos"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "RetroAchievements in Casual mode through the project's own rcheevos (vendored, MIT): the client the game runs once a tick against the console's memory, and the sign-in the launcher uses to get a token"
+
+[dependencies]
+ureq = "3"
+
+[build-dependencies]
+cc = "1"

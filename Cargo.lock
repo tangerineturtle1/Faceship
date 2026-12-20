@@ -3102,6 +3102,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb4-cheevos"
+version = "1.0.1"
+dependencies = [
+ "cc",
+ "ureq",
+]
+
+[[package]]
 name = "sb4-disc"
 version = "1.0.1"
 dependencies = [
