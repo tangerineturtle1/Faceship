@@ -726,6 +726,9 @@ pub(crate) enum NativeWindow {
     /// A Wayland surface (`wl_surface*`) on its connection (`wl_display*`).
     #[cfg(not(any(windows, target_os = "macos")))]
     Wayland { display: usize, surface: usize },
+    /// An Android window (`ANativeWindow*`).
+    #[cfg(target_os = "android")]
+    Android { window: usize },
 }
 
 // The layer is only handed to Vulkan, which may make a surface from it on any thread. The window
@@ -745,6 +748,8 @@ impl NativeWindow {
             NativeWindow::Xlib { .. } => ash::khr::xlib_surface::NAME,
             #[cfg(not(any(windows, target_os = "macos")))]
             NativeWindow::Wayland { .. } => ash::khr::wayland_surface::NAME,
+            #[cfg(target_os = "android")]
+            NativeWindow::Android { .. } => ash::khr::android_surface::NAME,
         }
     }
 
@@ -770,6 +775,11 @@ impl NativeWindow {
             NativeWindow::Wayland { display, surface } => {
                 let info = vk::WaylandSurfaceCreateInfoKHR::default().display(display as *mut vk::wl_display).surface(surface as *mut vk::wl_surface);
                 unsafe { ash::khr::wayland_surface::Instance::new(entry, instance).create_wayland_surface(&info, None) }
+            }
+            #[cfg(target_os = "android")]
+            NativeWindow::Android { window } => {
+                let info = vk::AndroidSurfaceCreateInfoKHR::default().window(window as *mut vk::ANativeWindow);
+                unsafe { ash::khr::android_surface::Instance::new(entry, instance).create_android_surface(&info, None) }
             }
         };
         made.map_err(vk_err("create window surface"))
@@ -1043,6 +1053,12 @@ pub struct Gpu {
     pub memory_budget: bool,
     /// The GPU samples BC7-compressed textures (the HD texture pack's format).
     pub bc7: bool,
+    /// Each pipeline needs a shader module with only its own entry points (Adreno: see
+    /// `crate::entry_split`).
+    pub one_entry_modules: bool,
+    /// A pixel shader may write the sample mask beside dual-source colours. Adreno's driver
+    /// fails such a pipeline, so its alpha-tested edges are not smoothed by the samples.
+    pub mask_with_dual_source: bool,
     /// Pixel shaders can write to storage buffers (`fragmentStoresAndAtomics`): how HDR keeps
     /// the interface's coverage of each pixel.
     pub fragment_atomics: bool,
@@ -1957,6 +1973,8 @@ impl Gpu {
             timestamp_bits,
             memory_budget,
             bc7,
+            one_entry_modules: props.vendor_id == crate::entry_split::QUALCOMM,
+            mask_with_dual_source: props.vendor_id != crate::entry_split::QUALCOMM,
             fragment_atomics,
             exclusive_control,
             hdr_metadata,
@@ -2178,7 +2196,12 @@ impl Gpu {
             .image_usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::COLOR_ATTACHMENT | read)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(caps.current_transform)
-            .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+            // Android's surfaces offer only INHERIT.
+            .composite_alpha(if caps.supported_composite_alpha.contains(vk::CompositeAlphaFlagsKHR::OPAQUE) {
+                vk::CompositeAlphaFlagsKHR::OPAQUE
+            } else {
+                vk::CompositeAlphaFlagsKHR::INHERIT
+            })
             .present_mode(mode)
             .clipped(true)
             .old_swapchain(old_handle);

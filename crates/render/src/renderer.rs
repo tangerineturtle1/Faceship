@@ -21,10 +21,12 @@ use sb4_gx::peek::{Answers, Peek};
 use sb4_gx::texture::PaintedMips;
 use sb4_settings::TextureFilter;
 use sb4_gx::vertex::{VERTEX_SIZE, Vertex};
+use crate::entry_split::PerEntry;
 use crate::hd::{HdLoader, Loaded};
 use crate::stats::{self, FrameLog};
 use crate::upscale::{self, Camera, MotionTargets, Upscale};
 use std::collections::VecDeque;
+use std::ffi::CStr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -1856,21 +1858,26 @@ enum SpecMode {
 const HINT_EVERY: Duration = Duration::from_secs(10);
 
 /// The uber shader's builds.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct UberShaders {
     /// For the pipelines of no one material.
     generic: vk::ShaderModule,
     /// For the materials of [`specialize::FEW_STAGES`] texture stages at most, and of more.
     few_stages: vk::ShaderModule,
     all_stages: vk::ShaderModule,
+    /// The three again, for a driver that takes one fragment entry point a module (see
+    /// `crate::entry_split`).
+    per_entry: Option<Arc<[PerEntry; 3]>>,
 }
 
 impl UberShaders {
-    fn new(d: &ash::Device) -> Result<UberShaders> {
+    fn new(d: &ash::Device, one_entry_modules: bool) -> Result<UberShaders> {
         let mut made = Vec::with_capacity(3);
+        let mut codes = Vec::with_capacity(3);
         for bytes in [SHADER_GENERIC, SHADER_FEW_STAGES, SHADER] {
             let module = ash::util::read_spv(&mut std::io::Cursor::new(bytes))
                 .map_err(|e| format!("read shader: {e}"))
+                .inspect(|code| codes.push(code.clone()))
                 .and_then(|code| unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }.map_err(vk_err("create shader module")));
             match module {
                 Ok(module) => made.push(module),
@@ -1882,21 +1889,41 @@ impl UberShaders {
                 }
             }
         }
-        Ok(UberShaders { generic: made[0], few_stages: made[1], all_stages: made[2] })
+        let per_entry = one_entry_modules.then(|| {
+            let mut codes = codes.into_iter().map(PerEntry::new);
+            Arc::new([(); 3].map(|_| codes.next().expect("three shaders")))
+        });
+        Ok(UberShaders { generic: made[0], few_stages: made[1], all_stages: made[2], per_entry })
     }
 
     /// The build for a pipeline specialised to `words`, or for a generic one.
     fn of(&self, words: Option<&Words>) -> vk::ShaderModule {
+        [self.generic, self.few_stages, self.all_stages][Self::build_of(words)]
+    }
+
+    /// Which of the three builds serves `words`: 0 generic, 1 few stages, 2 all.
+    fn build_of(words: Option<&Words>) -> usize {
         match words.map(specialize::stages) {
-            None => self.generic,
-            Some(n) if n <= specialize::FEW_STAGES => self.few_stages,
-            Some(_) => self.all_stages,
+            None => 0,
+            Some(n) if n <= specialize::FEW_STAGES => 1,
+            Some(_) => 2,
+        }
+    }
+
+    /// The module for a pipeline of these two entry points.
+    fn for_entries(&self, d: &ash::Device, words: Option<&Words>, vertex: &CStr, fragment: &CStr) -> Result<vk::ShaderModule> {
+        match &self.per_entry {
+            Some(per_entry) => per_entry[Self::build_of(words)].module(d, &[vertex, fragment]).map_err(vk_err("create shader module")),
+            None => Ok(self.of(words)),
         }
     }
 
     fn destroy(&self, d: &ash::Device) {
         for module in [self.generic, self.few_stages, self.all_stages] {
             unsafe { d.destroy_shader_module(module, None) };
+        }
+        for per_entry in self.per_entry.iter().flat_map(|all| all.iter()) {
+            per_entry.destroy(d);
         }
     }
 }
@@ -1919,6 +1946,9 @@ struct Builder {
     /// Blend state is set while drawing (see [`crate::gpu::Gpu::dynamic_blend`]): a pipeline is
     /// made without it and serves every blend mode.
     dynamic_blend: bool,
+    /// Alpha-tested edges may be smoothed by the samples (see `Gpu::mask_with_dual_source`);
+    /// where not, a cutout draw has the ordinary pixel shader, which discards.
+    cutout: bool,
 }
 
 /// The blend state of a draw's colour attachments (see [`Builder::blend_state`]).
@@ -2058,20 +2088,19 @@ impl Builder {
             (0..constants.len() as u32).map(|id| vk::SpecializationMapEntry { constant_id: id, offset: 4 * id, size: 4 }).collect();
         let bytes: &[u8] = unsafe { std::slice::from_raw_parts(constants.as_ptr().cast(), constants.len() * 4) };
         let specialization = vk::SpecializationInfo::default().map_entries(&entries).data(bytes);
-        let shader = self.shaders.of(words);
-        let mut vertex = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(shader).name(match key.topology {
+        let vertex_entry = match key.topology {
             Topology::Triangles => c"vs_main",
             Topology::Lines => c"vs_line",
             Topology::Points => c"vs_point",
-        });
+        };
         let motion_out = key.motion == MOTION_SOLID;
         let entry = match key {
             PipelineKey { cover: true, .. } => c"fs_cover",
             PipelineKey { motion: MOTION_PASS, .. } => c"fs_motion_pass",
             PipelineKey { depth_from_texture: true, .. } if motion_out => c"fs_ztex_motion",
             PipelineKey { depth_from_texture: true, .. } => c"fs_ztex",
-            PipelineKey { cutout: true, traced: true, .. } => c"fs_traced_cutout",
-            PipelineKey { cutout: true, .. } => c"fs_cutout",
+            PipelineKey { cutout: true, traced: true, .. } if self.cutout => c"fs_traced_cutout",
+            PipelineKey { cutout: true, .. } if self.cutout => c"fs_cutout",
             PipelineKey { traced: true, .. } if motion_out => c"fs_traced_motion",
             PipelineKey { traced: true, .. } => c"fs_traced",
             _ if motion_out => c"fs_main_motion",
@@ -2080,6 +2109,8 @@ impl Builder {
         // Whether the shader gives blending a second colour (dual-source: `@blend_src(1)` in
         // `FragOut`, `FragOutDepth` and `FragOutCutout`).
         let dual_source = matches!(entry.to_bytes(), b"fs_main" | b"fs_traced" | b"fs_ztex" | b"fs_cutout" | b"fs_traced_cutout");
+        let shader = self.shaders.for_entries(&self.device, words, vertex_entry, entry)?;
+        let mut vertex = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(shader).name(vertex_entry);
         let mut fragment = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(shader).name(entry);
         if words.is_some() {
             vertex = vertex.specialization_info(&specialization);
@@ -2186,7 +2217,7 @@ impl Builder {
             .layout(self.layout)
             .push_next(&mut rendering);
         let pipeline = unsafe { self.device.create_graphics_pipelines(cache, &[info], None) }
-            .map_err(|(_, e)| format!("create pipeline: {e}"))?[0];
+            .map_err(|(_, e)| format!("create pipeline ({} + {}): {e}", vertex_entry.to_string_lossy(), entry.to_string_lossy()))?[0];
         Ok(pipeline)
     }
 }
@@ -3024,6 +3055,8 @@ struct CopyPass {
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     shader: vk::ShaderModule,
+    /// The shader cut to each pipeline's entry points, where the driver needs it.
+    per_entry: Option<PerEntry>,
     color: vk::Pipeline,
     depth: vk::Pipeline,
     /// A display copy through the copy filter and gamma.
@@ -3035,7 +3068,7 @@ struct CopyPass {
 
 impl CopyPass {
     /// For a render target in `efb_format` whose colour copies are kept in `copy_format`.
-    fn new(d: &ash::Device, efb_format: vk::Format, copy_format: vk::Format) -> Result<CopyPass> {
+    fn new(d: &ash::Device, efb_format: vk::Format, copy_format: vk::Format, one_entry_modules: bool) -> Result<CopyPass> {
         let binding = |n: u32, kind: vk::DescriptorType| {
             vk::DescriptorSetLayoutBinding::default()
                 .binding(n)
@@ -3068,6 +3101,7 @@ impl CopyPass {
         let code = ash::util::read_spv(&mut std::io::Cursor::new(COPY_SHADER)).map_err(|e| format!("read copy shader: {e}"))?;
         let shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None) }
             .map_err(vk_err("create copy shader module"))?;
+        let per_entry = one_entry_modules.then(|| PerEntry::new(code.clone()));
         let sampler = unsafe {
             d.create_sampler(
                 &vk::SamplerCreateInfo::default()
@@ -3081,6 +3115,10 @@ impl CopyPass {
         }
         .map_err(vk_err("create copy sampler"))?;
         let pipeline = |entry: &std::ffi::CStr, format: vk::Format| -> Result<vk::Pipeline> {
+            let shader = match &per_entry {
+                Some(per_entry) => per_entry.module(d, &[c"vs_copy", entry]).map_err(vk_err("create copy shader module"))?,
+                None => shader,
+            };
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(shader).name(c"vs_copy"),
                 vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(shader).name(entry),
@@ -3116,7 +3154,7 @@ impl CopyPass {
         let depth = pipeline(c"fs_copy_depth", COLOR_FORMAT)?;
         let show = pipeline(c"fs_show", efb_format)?;
         let read = pipeline(c"fs_read", COLOR_FORMAT)?;
-        Ok(CopyPass { set_layout, layout, shader, color, depth, show, read, sampler })
+        Ok(CopyPass { set_layout, layout, shader, per_entry, color, depth, show, read, sampler })
     }
 
     fn destroy(&self, d: &ash::Device) {
@@ -3129,6 +3167,9 @@ impl CopyPass {
             d.destroy_shader_module(self.shader, None);
             d.destroy_pipeline_layout(self.layout, None);
             d.destroy_descriptor_set_layout(self.set_layout, None);
+        }
+        if let Some(per_entry) = &self.per_entry {
+            per_entry.destroy(d);
         }
     }
 }
@@ -4087,7 +4128,7 @@ impl Renderer {
             d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&ranges), None)
         }
         .map_err(vk_err("create pipeline layout"))?;
-        let shaders = UberShaders::new(&d)?;
+        let shaders = UberShaders::new(&d, gpu.one_entry_modules)?;
         let cache_path = settings.cache_dir.as_ref().map(|dir| dir.join("pipelines.bin"));
         let saved = cache_path.as_ref().map(|path| specialize::load_cache(path, &gpu.cache_id, &cache_shaders())).unwrap_or_default();
         let cache_read = saved.guarded;
@@ -4105,7 +4146,7 @@ impl Renderer {
             Ok("generic") => SpecMode::Generic,
             _ => SpecMode::Background,
         };
-        let builder = Arc::new(Builder { device: d.clone(), layout, shaders, samples, color_format: color.format(), hdr: color == Color::Hdr, logic_op: gpu.logic_op, static_depth_test: gpu.static_depth_test, dynamic_blend: gpu.dynamic_blend.is_some() });
+        let builder = Arc::new(Builder { device: d.clone(), layout, shaders: shaders.clone(), samples, color_format: color.format(), hdr: color == Color::Hdr, logic_op: gpu.logic_op, static_depth_test: gpu.static_depth_test, dynamic_blend: gpu.dynamic_blend.is_some(), cutout: gpu.mask_with_dual_source });
         let compilers = match spec {
             SpecMode::Generic => 0,
             SpecMode::Background | SpecMode::Wait => Pool::threads(),
@@ -4116,7 +4157,7 @@ impl Renderer {
             let build = builder.clone();
             Pool::new(compilers, cache, move |job: &Job, cache| build.build(&job.key, job.words.as_deref(), cache))
         });
-        let copy = CopyPass::new(&d, color.format(), color.copy_format())?;
+        let copy = CopyPass::new(&d, color.format(), color.copy_format(), gpu.one_entry_modules)?;
         let present = PresentPass::new(&d)?;
         let clear = ClearPass::new(&d)?;
         let reflex_start = match &gpu.low_latency {
@@ -10418,7 +10459,7 @@ impl Renderer {
             has_alpha,
             topology: draw.topology,
             depth_from_texture: s.depth_from_texture,
-            cutout: s.cutout && self.samples != vk::SampleCountFlags::TYPE_1,
+            cutout: s.cutout && self.samples != vk::SampleCountFlags::TYPE_1 && self.gpu.mask_with_dual_source,
             material: self.material(&draw.blocks, consts),
             ceiling: false,
             motion: match motion_mode {

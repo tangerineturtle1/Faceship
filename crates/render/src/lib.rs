@@ -9,6 +9,7 @@
 extern crate sb4_runtime;
 
 mod anti_lag;
+mod entry_split;
 mod exact;
 mod framegen;
 mod fsr3;

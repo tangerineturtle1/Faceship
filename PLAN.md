@@ -2328,6 +2328,18 @@ in the settings. This applies to the game and the launcher.
   that lacks any is drawn without the upscaler; nothing changes with no upscaler. With DLSS the
   swapchain's functions are taken through Streamline's `vkGetDeviceProcAddr` (its present hook);
   the rest of Vulkan is the game's own, through `vulkan-1.dll`.
+- **Qualcomm's Adreno driver** (vendor ID `0x5143`; seen with driver 0676.53 on an Adreno 740,
+  Android 13): it fails every graphics pipeline made from a SPIR-V module that holds more than
+  one fragment entry point (`VK_ERROR_UNKNOWN` at `vkCreateGraphicsPipelines`: the other entries'
+  input and output variables trip it, though they are not in the pipeline's interface), and
+  every pixel shader that writes the sample mask beside dual-source colors. On that vendor
+  (`Gpu::one_entry_modules`) each pipeline gets a module cut to its own entry points
+  (`crate::entry_split`: the entries asked for, the functions they reach, the input and output
+  variables their interfaces list, and the names and decorations of what is kept; `spirv-val`
+  passes all 94 vertex and pixel pairs of the uber shaders and the copy shader), and alpha-tested
+  edges keep the console's hard cut instead of the samples' (`Gpu::mask_with_dual_source`). Every
+  other GPU builds as before. The swapchain also takes `INHERIT` composite alpha where `OPAQUE`
+  is not offered (Android's surfaces offer only that).
 
 ## HDR
 
