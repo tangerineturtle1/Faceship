@@ -17,8 +17,8 @@ kits or VR.
 
 ## Playing on the touch screen
 
-While no gamepad is played on, the Wii Remote's and Nunchuk's buttons are on the screen, over the
-picture and beside it:
+While no gamepad is connected or played on, the Wii Remote's and Nunchuk's buttons are on the screen,
+over the picture and beside it (a finger on the screen brings them back, even with a gamepad):
 
 - the stick at the lower left, and above it the + Control Pad, which turns the camera;
 - **A** at the lower right, with **B**, **Z**, **C** and the shake (a spin) around it. A thumb between two of

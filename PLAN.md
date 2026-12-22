@@ -6127,7 +6127,9 @@ compiled and tested on Windows and Linux, the launcher's phone screens and its S
   ours (the user allowed the rings: the game has no art for a touch screen). In a menu of the game's only what
   it takes is there. A tap on the picture is a press only once it is lifted, and in a menu only after the pointer has
   been there for a few of the game's reads, as a menu lights up what is pointed at before it takes a
-  press. A gamepad's first press hides them, and a finger brings them back once the gamepad has been left alone for a moment.
+  press. A gamepad hides them, from the start where one is connected (they were over the title screen until
+  its first press, and the prompts were the remote's: seen on an AYN Thor), and a finger brings them
+  back once the gamepad has been left alone for a moment.
   To try them on a computer: `SB4_PHONE=390` (a screen that many points tall) and
   `SB4_TOUCH=<from>-<to>:<where>,...`, for example `24-27:stick@0/1,25-25.3:a,30-30.1:picture@0.5/0.5`.
   Played so on 21 December 2026: the title screen, choosing a file and a level's start, with a run, a jump, a spin and a

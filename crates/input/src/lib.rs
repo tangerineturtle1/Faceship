@@ -1476,6 +1476,15 @@ impl Host {
         }
     }
 
+    /// See [`touch_wanted`].
+    fn touch_wanted(&self) -> bool {
+        match self.settings.touch_controls {
+            TouchControls::On => true,
+            TouchControls::Off => false,
+            TouchControls::Auto => !self.tracker.gamepad_leads() && !self.real_leads(),
+        }
+    }
+
     /// The buttons the prompts show now: the setting's, or with the automatic setting those of
     /// the device in use.
     fn prompts(&self) -> Prompts {
@@ -1813,13 +1822,10 @@ pub fn touch_held(held: touch::Held) {
 }
 
 /// Whether the touch screen's controls belong on the screen now: always or never as the settings
-/// say, or while nothing else is played on.
+/// say, or while nothing else is played on. A gamepad that is connected counts from the start, so
+/// they are not over the title screen until its first press; a finger brings them back.
 pub fn touch_wanted() -> bool {
-    with_host(|h| match h.settings.touch_controls {
-        TouchControls::On => true,
-        TouchControls::Off => false,
-        TouchControls::Auto => !h.tracker.on_gamepad() && !h.real_leads(),
-    })
+    with_host(|h| h.touch_wanted())
 }
 
 /// The touch screen's controls are shown: the prompts then show the remote's own buttons, as they
@@ -2204,6 +2210,44 @@ pub fn menu_open(open: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connected_gamepad_keeps_the_touch_controls_away_until_a_finger_lands() {
+        let mut h = Host::new();
+        h.test_now = Some(1.0);
+        h.sample();
+        h.fingers_shown = h.touch_wanted();
+        assert!(h.fingers_shown, "nothing connected: the fingers are all there is");
+        assert_eq!(h.prompts(), Prompts::Wii, "and the prompts are the remote's, as on the controls");
+        h.test_pads = vec![plugged(PadKind::Xbox, Pad::default())];
+        h.test_now = Some(1.1);
+        h.sample();
+        h.fingers_shown = h.touch_wanted();
+        assert!(!h.fingers_shown, "a pad connected and not yet pressed");
+        assert_eq!(h.prompts(), Prompts::Gamepad(PadKind::Xbox), "and the prompts are the pad's");
+        h.tracker.finger(2.0);
+        assert!(h.touch_wanted(), "a finger brings them back");
+        h.settings.touch_controls = TouchControls::Off;
+        assert!(!h.touch_wanted());
+    }
+
+    #[test]
+    fn touch_controls_kept_on_show_the_remotes_prompts_beside_an_untouched_gamepad() {
+        let mut h = Host::new();
+        h.settings.touch_controls = TouchControls::On;
+        h.test_pads = vec![plugged(PadKind::Xbox, Pad::default())];
+        h.test_now = Some(1.0);
+        h.sample();
+        h.fingers_shown = h.touch_wanted();
+        assert!(h.fingers_shown);
+        assert_eq!(h.prompts(), Prompts::Wii, "the pictures on the screen's controls");
+        let mut pressed = Pad::default();
+        pressed.set_button(PadButton::South, true);
+        h.test_pads = vec![plugged(PadKind::Xbox, pressed)];
+        h.test_now = Some(2.0);
+        h.sample();
+        assert_eq!(h.prompts(), Prompts::Gamepad(PadKind::Xbox), "the pad's, once it is played on");
+    }
 
     #[test]
     fn a_finger_plays_through_the_controls_on_the_screen() {

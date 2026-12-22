@@ -46,6 +46,12 @@ impl Tracker {
         !self.guessed && matches!(self.device, Device::Gamepad(_))
     }
 
+    /// True when a gamepad is the device in use: one that has been touched, or, before anything
+    /// has been touched, one that is connected. The touch screen's controls give way to it.
+    pub fn gamepad_leads(&self) -> bool {
+        matches!(self.device, Device::Gamepad(_))
+    }
+
     /// The kind of the gamepad touched last (or connected first, before any was touched).
     pub fn pad_kind(&self) -> PadKind {
         self.pad.as_ref().map_or(PadKind::default(), |(kind, _)| *kind)
@@ -172,7 +178,7 @@ mod tests {
         tracker.finger(1.2);
         assert!(tracker.on_gamepad(), "still in the hands");
         tracker.finger(1.0 + HANDOVER);
-        assert!(!tracker.on_gamepad());
+        assert!(!tracker.on_gamepad() && !tracker.gamepad_leads());
         // Touched again a moment later, it is played on again.
         tracker.update(1.1 + HANDOVER, false, &[pad(PadKind::Xbox, true)]);
         assert!(!tracker.on_gamepad());
@@ -242,6 +248,7 @@ mod tests {
         t.update(0.0, false, &[pad(PadKind::PlayStation, false)]);
         assert_eq!(t.device(), PLAYSTATION);
         assert!(!t.on_gamepad(), "a guess, not a pad that was touched");
+        assert!(t.gamepad_leads(), "but it leads until something else is touched");
         assert_eq!((t.pad_kind(), t.pad_name()), (PadKind::PlayStation, Some("Wireless Controller")));
         // A guess gives way at the first touch of anything, with no wait.
         assert!(t.update(0.1, true, &[pad(PadKind::PlayStation, false)]));
