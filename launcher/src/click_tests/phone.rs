@@ -247,6 +247,89 @@ fn a_graphics_driver_is_installed_whole_or_not_at_all() {
 }
 
 #[test]
+fn an_adreno_7xx_is_told_of_graphics_driver_before_play_until_one_is_chosen() {
+    let (mut h, _) = app("app-driver-note");
+    h.state.gpus = vec!["Adreno (TM) 740".into()];
+    let button = |i: usize| Id::new(("app_driver_note_button".to_string(), i));
+    let play = |h: &mut Harness| {
+        let started = h.state.prepare_play(h.time, false).is_some();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        started
+    };
+    assert!(!play(&mut h) && h.state.app.driver_note.is_some(), "told first, nothing started");
+    // Cancel starts nothing, and the next Play tells it again.
+    h.click(button(2));
+    assert!(h.state.app.driver_note.is_none() && !h.state.want_play);
+    assert!(!play(&mut h) && h.state.app.driver_note.is_some());
+    // Graphics Driver opens the list of drivers on the Game Files screen.
+    h.click(button(0));
+    assert_eq!((h.state.screen, h.state.popup.as_ref().map(|p| p.id)), (Screen::Files, Some(Id::new("app_driver_list"))));
+    assert!(h.state.settings.launcher.driver_note_shown && !h.state.want_play);
+    h.state.popup = None;
+    // Told once: Play then plays.
+    assert!(play(&mut h) && h.state.app.driver_note.is_none());
+}
+
+#[test]
+fn play_anyway_plays_and_a_driver_of_ones_own_is_not_told_of() {
+    let (mut h, _) = app("app-driver-anyway");
+    h.state.gpus = vec!["Adreno (TM) 740".into()];
+    assert!(h.state.prepare_play(h.time, false).is_none());
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(Id::new(("app_driver_note_button".to_string(), 1usize)));
+    assert!(h.state.settings.launcher.driver_note_shown && h.state.want_play, "the game is started");
+    // Nor is it told with a driver of the player's, or on another chip.
+    let (mut h, _) = app("app-driver-own");
+    let host = h.state.host.clone().unwrap();
+    h.state.gpus = vec!["Adreno (TM) 740".into()];
+    assert!(h.state.driver_note_due(&host));
+    let folder = host.driver_folder();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("meta.json"), r#"{"name":"Turnip","libraryName":"vulkan.test.so"}"#).unwrap();
+    std::fs::write(folder.join("vulkan.test.so"), "a library").unwrap();
+    assert!(!h.state.driver_note_due(&host));
+    std::fs::remove_dir_all(&folder).unwrap();
+    h.state.gpus = vec!["Adreno (TM) 660".into()];
+    assert!(!h.state.driver_note_due(&host));
+}
+
+#[test]
+fn a_driver_of_ones_own_that_stops_the_game_before_its_first_picture_is_set_aside() {
+    let (mut h, _) = app("app-driver-aside");
+    h.state.gpus = vec!["Adreno (TM) 740".into()];
+    let host = h.state.host.clone().unwrap();
+    let folder = host.driver_folder();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("meta.json"), r#"{"name":"Turnip","libraryName":"vulkan.test.so"}"#).unwrap();
+    std::fs::write(folder.join("vulkan.test.so"), "a library").unwrap();
+    std::fs::write(host.game_log(), "[render] Vulkan driver: vulkan.test.so (through libadrenotools)\n").unwrap();
+    let started = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+    // Closed by Android for memory before its first picture: not the driver's doing.
+    let mut lines = vec!["Android closed the game to free memory.".to_string()];
+    h.state.driver_after_failure(&host, false, started, &mut lines);
+    assert!(!h.state.settings.launcher.system_driver && lines.len() == 1, "{lines:?}");
+    // Crashed before it: set aside, and saved at once.
+    let mut lines = vec!["The game crashed (signal 6)".to_string()];
+    h.state.driver_after_failure(&host, true, started, &mut lines);
+    assert!(h.state.settings.launcher.system_driver, "the device's own from the next start");
+    assert!(std::fs::read_to_string(&h.state.settings_path).unwrap().contains("system_driver = true"));
+    assert!(lines[0].contains("Turnip") && lines[0].contains("Graphics Driver"), "{lines:?}");
+    // The device's own then loses the chip: the message names Graphics Driver.
+    std::fs::write(host.game_log(), "error: Vulkan: The logical device has been lost\n").unwrap();
+    let reset = "error: the graphics card was reset, or its driver was replaced, while the game ran: start the game again";
+    let mut lines = vec![reset.to_string(), "The game crashed (signal 6)".to_string()];
+    h.state.driver_after_failure(&host, true, started, &mut lines);
+    assert!(lines[0].starts_with("Qualcomm's own driver lost"), "{lines:?}");
+    assert!(!lines.iter().any(|line| line == reset), "not another start, which loses it again: {lines:?}");
+    // A log older than the run is the last run's, and says nothing of this one.
+    let mut lines = vec!["The game crashed (signal 6)".to_string()];
+    h.state.driver_after_failure(&host, true, std::time::SystemTime::now() + std::time::Duration::from_secs(60), &mut lines);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+}
+
+#[test]
 fn a_mod_is_installed_from_a_file_of_the_players() {
     let (mut h, calls) = app("app-mod");
     let archive = h.game.join("Starlight Remix.zip");

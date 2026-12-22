@@ -1261,6 +1261,22 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "Le jeu utilisera {} à son prochain démarrage.",
         "El juego usará {} la próxima vez que empiece.",
     ),
+    (
+        "Qualcomm's own driver for this graphics chip may stop the game at its first pictures. Game Files, Graphics Driver takes another: Mesa's Turnip, as a driver package.",
+        "Le pilote propre de Qualcomm pour cette puce graphique peut arrêter le jeu dès ses premières images. Fichiers du jeu, Pilote graphique en accepte un autre : Turnip de Mesa, en paquet de pilote.",
+        "El controlador propio de Qualcomm para este chip gráfico puede detener el juego en sus primeras imágenes. Archivos del juego, Controlador gráfico acepta otro: Turnip de Mesa, como paquete de controlador.",
+    ),
+    ("Play Anyway", "Jouer quand même", "Jugar de todos modos"),
+    (
+        "The game stopped before its first picture with {}: it draws with the device's own driver from its next start. Game Files, Graphics Driver chooses it again.",
+        "Le jeu s'est arrêté avant sa première image avec {} : il utilisera le pilote de l'appareil à son prochain démarrage. Fichiers du jeu, Pilote graphique permet de le choisir à nouveau.",
+        "El juego se detuvo antes de su primera imagen con {}: usará el controlador del dispositivo la próxima vez que empiece. Archivos del juego, Controlador gráfico permite elegirlo de nuevo.",
+    ),
+    (
+        "Qualcomm's own driver lost the graphics chip. Game Files, Graphics Driver takes another: Mesa's Turnip, as a driver package.",
+        "Le pilote propre de Qualcomm a perdu la puce graphique. Fichiers du jeu, Pilote graphique en accepte un autre : Turnip de Mesa, en paquet de pilote.",
+        "El controlador propio de Qualcomm perdió el chip gráfico. Archivos del juego, Controlador gráfico acepta otro: Turnip de Mesa, como paquete de controlador.",
+    ),
     ("The app's folder: {}", "Dossier de l'application : {}", "Carpeta de la aplicación: {}"),
     ("Game program needed", "Programme du jeu requis", "Falta el programa del juego"),
     ("Game program for another version", "Programme du jeu d'une autre version", "Programa del juego de otra versión"),

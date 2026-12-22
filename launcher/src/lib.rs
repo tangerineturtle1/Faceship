@@ -6,6 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod app;
+pub mod app_driver;
 pub mod app_files;
 pub mod audio;
 pub mod capture;

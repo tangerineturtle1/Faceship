@@ -1220,7 +1220,8 @@ impl LauncherApp {
             // The files themselves are out of the player's sight here: they are offered to other
             // apps instead, the crash report or, without one, the game's log.
             let log = host.game_log();
-            let lines = failure_lines(&log, &how, report.as_deref()).into_iter().filter(|l| !l.starts_with(REPORT_AT) && !l.starts_with(LOG_AT)).collect();
+            let mut lines = failure_lines(&log, &how, report.as_deref()).into_iter().filter(|l| !l.starts_with(REPORT_AT) && !l.starts_with(LOG_AT)).collect();
+            self.state.driver_after_failure(host, how.starts_with(crate::host::CRASHED), self.game_started, &mut lines);
             let report = report.or_else(|| log.is_file().then_some(log));
             self.state.game_failed(lines, report);
         }

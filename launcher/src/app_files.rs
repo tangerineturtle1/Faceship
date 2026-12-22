@@ -52,12 +52,15 @@ pub struct AppFiles {
     /// The name of the player's own graphics driver, and when it was last looked for.
     driver: Option<String>,
     driver_read: f64,
+    /// The note on Qualcomm's driver before Play (`app_driver`), while it is up: the button the
+    /// keys are on.
+    pub(crate) driver_note: Option<usize>,
 }
 
 impl AppFiles {
     /// The menu must not move: a file is being picked, or a question is up.
     pub fn busy(&self) -> bool {
-        self.waiting.is_some() || self.locked.is_some() || self.failed.is_some()
+        self.waiting.is_some() || self.locked.is_some() || self.failed.is_some() || self.driver_note.is_some()
     }
 
     /// Whether a file is being picked, or read once it is.
@@ -105,7 +108,7 @@ struct DriverMeta {
 }
 
 /// The driver package in `folder`, if it is one: its name.
-fn driver_in(folder: &Path) -> Result<String, String> {
+pub(crate) fn driver_in(folder: &Path) -> Result<String, String> {
     let text = std::fs::read(folder.join("meta.json")).map_err(|_| "It has no meta.json: a graphics driver for this app is a package made for AdrenoTools.".to_string())?;
     let meta: DriverMeta = serde_json::from_slice(&text).map_err(|e| format!("Its meta.json can't be read: {e}"))?;
     let plain = !meta.library_name.is_empty() && !meta.library_name.contains(['/', '\\']) && meta.library_name != "..";
@@ -371,7 +374,9 @@ impl State {
     pub(crate) fn draw_app_overlays(&mut self, ctx: &egui::Context, cx: &Cx) {
         let Some(host) = self.host.clone() else { return };
         let below = crate::app::below_title(ctx, cx);
-        if let Some((_, focus)) = &mut self.app.locked {
+        if self.app.driver_note.is_some() {
+            self.draw_driver_note(ctx, cx, below);
+        } else if let Some((_, focus)) = &mut self.app.locked {
             let lines = ["This disc image keeps the game encrypted. Choose its key file: 16 bytes, or the same written in 32 hex digits.".to_string()];
             let answer = question(ctx, cx, below, "app_key", "Key file needed", &lines, ["Choose Key File", "Cancel"], focus);
             if let Some(yes) = answer
@@ -392,7 +397,7 @@ impl State {
         }
     }
 
-    fn open_driver_list(&mut self, now: f64) {
+    pub(crate) fn open_driver_list(&mut self, now: f64) {
         let mut items = vec!["The device's own".to_string()];
         items.extend(self.app.driver.clone());
         items.push("Choose a driver package...".into());

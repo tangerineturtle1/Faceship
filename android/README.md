@@ -134,6 +134,10 @@ Driver** in the app takes another: Mesa's Turnip as a driver package, which `and
 builds from Mesa's source (macOS and Linux). The app keeps it in its own folder and loads it for the
 game alone, through [libadrenotools](https://github.com/bylaws/libadrenotools).
 
+On an Adreno 7xx the app tells you this before the first Play, and when Qualcomm's driver stops the
+game it names Graphics Driver. A driver of your own that crashes the game before its first picture is set aside:
+the game then draws with the device's own, and Graphics Driver chooses yours again.
+
 ## What is where
 
 | | |

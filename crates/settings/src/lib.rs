@@ -2548,6 +2548,9 @@ pub struct LauncherSettings {
     /// Android: draw the game with the device's own graphics driver, though the player has put
     /// another one in the app.
     pub system_driver: bool,
+    /// Android: the player was told, before a first Play, that Qualcomm's own driver for an Adreno
+    /// 7xx stops the game, and where to choose another.
+    pub driver_note_shown: bool,
 }
 
 impl Default for LauncherSettings {
@@ -2557,6 +2560,7 @@ impl Default for LauncherSettings {
             music_track: String::new(),
             music_shuffle: false,
             system_driver: false,
+            driver_note_shown: false,
         }
     }
 }

@@ -796,6 +796,14 @@ impl State {
                     self.show_modal("The game can't start", vec![version_words(files, program)]);
                     return None;
                 }
+                // In an app on an Adreno 7xx, a word on Qualcomm's driver first (`app_driver`).
+                if !again
+                    && let Some(host) = self.host.clone()
+                    && self.driver_note_due(&host)
+                {
+                    self.app.driver_note = Some(0);
+                    return None;
+                }
                 return Some(self.game_exe.clone());
             }
             Some(program) => {

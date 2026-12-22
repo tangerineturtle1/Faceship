@@ -230,6 +230,9 @@ fn bundle_problem(problem: &str, numbers: &[u64]) -> String {
     .into()
 }
 
+/// How a crash begins in words (see [`End::parse`]): the one kind of failure that can be a driver's.
+pub(crate) const CRASHED: &str = "The game crashed";
+
 /// What the game's end is told as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
@@ -248,8 +251,8 @@ impl End {
         End::Failed(match reason {
             "" => return End::Closed,
             _ if status.parse() == Ok(sb4_settings::RESTART_EXIT_CODE) => return End::Restart,
-            "crash_native" if !status.is_empty() => format!("The game crashed (signal {status})"),
-            "crash" | "crash_native" => "The game crashed".into(),
+            "crash_native" if !status.is_empty() => format!("{CRASHED} (signal {status})"),
+            "crash" | "crash_native" => CRASHED.into(),
             "anr" => "The game stopped answering, and Android closed it.".into(),
             "low_memory" => "Android closed the game to free memory.".into(),
             _ => format!("Exit code {status}"),

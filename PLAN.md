@@ -6095,7 +6095,14 @@ compiled and tested on Windows and Linux, the launcher's phone screens and its S
 - **Drivers.** The app can load a Vulkan driver of the player's choice through libadrenotools
   (`Gpu`'s `android_driver`): Qualcomm's own hangs on the game's shaders on the devices tried, and
   Mesa's Turnip does not. One that does not load gives way to the system's; one that loads and has no
-  device for the card still ends the start, and says so. A panel mounted turned keeps the picture
+  device for the card still ends the start, and says so. The launcher (`launcher/src/app_driver.rs`)
+  tells the player of it before Play on an Adreno 7xx with no driver of their own, until they choose
+  Graphics Driver or Play Anyway (Cancel asks again at the next Play); names Graphics Driver first
+  when the device's own driver loses an Adreno (the game's log says the device was lost); and sets the
+  player's driver aside for the device's own when it was loaded and the game crashed, or lost the
+  device, before `[start] first picture handed to the screen`, saying so (not when Android closed it,
+  for memory say, and not from a log older than the run). Seen on an AYN Thor (Adreno 740, Android 13): Qualcomm's driver lost the device
+  at the first frames, Turnip 26.3.2 ran the title screen and the opening. A panel mounted turned keeps the picture
   unturned (`turned_by_compositor`): the compositor turns it.
 - **The app is the launcher** (the user's decision of 21 December 2026: the app's screens come from
   the game's own files, as the launcher's do). The fork had screens of its own in Jetpack Compose,
