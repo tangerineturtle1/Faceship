@@ -49,7 +49,7 @@ movements never pile sounds up.
 | Mods | Installed, GameBanana, Open Mods Folder, Back | Installed: each folder in `mods/` beside the settings file with an On/Off switch (`[game] mods`, read by the game at its next start). GameBanana: the game's mods there, each with its picture, author, kind, likes, views and date, and Install; a click on a mod opens its page (pictures, description, files, credits). Install downloads the mod's file (zip, 7z or rar; only one GameBanana's scan calls clean, from its hosts, with its MD5), unpacks it and installs it, turned on |
 | Updates | Check Now, Update Now, Check at Start, Install by Itself, Follow, HD Texture Pack, HD Pack, NVIDIA DLSS, Back | The version installed, the state of updating, the three settings, and what an update builds |
 
-Keyboard and gamepad work everywhere: Up/Down (or the D-pad) move, Enter / Space
+Keyboard and gamepad work everywhere: Up/Down (or the D-pad, or the right stick) move, Enter / Space
 / A (Cross) selects, Escape / Backspace / B (Circle) goes back. The hints at the foot show
 the buttons of the device touched last (A and B, Cross and Circle, or Enter and Esc), or the
 ones the Controls page's "Show buttons of" names; "Wii" shows the game's own A and B. On

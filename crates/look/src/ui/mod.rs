@@ -9,8 +9,9 @@ use egui::{self, Color32, Id};
 use std::cell::Cell;
 use theme::{BoxKind, BoxStyle, Ink, Theme};
 
-/// A menu move made on a gamepad: the D-pad, A to choose, B (or Circle) to go back. The sticks
-/// do not move through the menus: they are for the game, and for the stick test on Controls.
+/// A menu move made on a gamepad: the D-pad or the right stick (a move a push), A to choose, B (or
+/// Circle) to go back. The left stick does not move through the menus: it is for the game, and
+/// for the stick test on Controls, where the right stick does not move through them either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav {
     Up,

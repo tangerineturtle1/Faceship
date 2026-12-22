@@ -2821,7 +2821,12 @@ impl LauncherApp {
         self.poll_jobs(ctx, now);
         self.pads.poll(now);
         self.part("pads");
-        let pad_nav = self.pads.take_nav();
+        let mut pad_nav = self.pads.take_nav();
+        let stick_nav = self.pads.take_stick_nav();
+        // On Controls the right stick is being tried out: moved there, it would change the rows.
+        if !(self.state.screen == Screen::Settings && self.state.tab == Tab::Controls) {
+            pad_nav.extend(stick_nav);
+        }
         let focused = ctx.input(|i| i.focused);
         let held = if focused {
             capture::held_inputs(ctx)

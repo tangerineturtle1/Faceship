@@ -492,6 +492,27 @@ pub const AXIS_BIND_THRESHOLD: f32 = 0.6;
 /// How close to rest an axis must return before it can be bound again.
 pub(crate) const AXIS_REST_THRESHOLD: f32 = 0.25;
 
+/// The menu move of the right stick at `x`, `y` (up positive): one each time it is pushed past
+/// [`AXIS_BIND_THRESHOLD`] from rest, like a D-pad press, to the side it is pushed furthest.
+/// `rested` says whether it has come back near the middle since its last move.
+pub(crate) fn stick_nav(x: f32, y: f32, rested: &mut bool) -> Option<Nav> {
+    let far = x.abs().max(y.abs());
+    if far < AXIS_REST_THRESHOLD {
+        *rested = true;
+        return None;
+    }
+    if far < AXIS_BIND_THRESHOLD || !*rested {
+        return None;
+    }
+    *rested = false;
+    Some(match (x.abs() > y.abs(), x > 0.0, y > 0.0) {
+        (true, true, _) => Nav::Right,
+        (true, false, _) => Nav::Left,
+        (false, _, true) => Nav::Up,
+        (false, _, false) => Nav::Down,
+    })
+}
+
 /// The gamepads, through the system's SDL 3 on Linux (`pads.rs`), which needs no libudev to build.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use crate::pads::Pads;
@@ -510,6 +531,9 @@ pub struct GilrsPads {
     rested: [bool; PadAxis::ALL.len()],
     /// Menu moves since the interface last asked.
     nav: Vec<Nav>,
+    /// And the right stick's (see [`stick_nav`]), and whether it has been at rest since its last.
+    stick_nav: Vec<Nav>,
+    stick_rested: bool,
     /// When gilrs is to be started again, after it failed to (see `poll_events`).
     reopen_at: Option<f64>,
 }
@@ -575,6 +599,9 @@ impl GilrsPads {
             pressed: None,
             rested: [true; PadAxis::ALL.len()],
             nav: Vec::new(),
+            stick_nav: Vec::new(),
+            // (A stick held as the launcher starts is no move.)
+            stick_rested: false,
             reopen_at: None,
         }
     }
@@ -582,6 +609,11 @@ impl GilrsPads {
     /// The menu moves made since the last call.
     pub fn take_nav(&mut self) -> Vec<Nav> {
         std::mem::take(&mut self.nav)
+    }
+
+    /// The right stick's menu moves made since the last call.
+    pub fn take_stick_nav(&mut self) -> Vec<Nav> {
+        std::mem::take(&mut self.stick_nav)
     }
 
     /// Drains pending gamepad events. Call once per frame, with the time in seconds.
@@ -598,9 +630,15 @@ impl GilrsPads {
             }
         }
         self.poll_events(now);
-        // Keep the queue short if nothing is reading it.
-        if self.nav.len() > 16 {
-            self.nav.drain(..self.nav.len() - 16);
+        let (x, y) = self.stick(false);
+        if let Some(nav) = stick_nav(x, y, &mut self.stick_rested) {
+            self.stick_nav.push(nav);
+        }
+        // Keep the queues short if nothing is reading them.
+        for queue in [&mut self.nav, &mut self.stick_nav] {
+            if queue.len() > 16 {
+                queue.drain(..queue.len() - 16);
+            }
         }
     }
 
@@ -887,6 +925,11 @@ impl Pads {
         either!(self, pads => pads.take_nav())
     }
 
+    /// The right stick's menu moves made since the last call.
+    pub fn take_stick_nav(&mut self) -> Vec<Nav> {
+        either!(self, pads => pads.take_stick_nav())
+    }
+
     /// Takes the most recent button press or stick push, if there was one since the last call.
     pub fn take_pressed(&mut self) -> Option<GamepadBind> {
         either!(self, pads => pads.take_pressed())
@@ -959,6 +1002,21 @@ impl sb4_look::settings::Pad for Pads {
 mod tests {
     use super::*;
     use sb4_settings::{GamepadBind, Key, MouseButton, PadButton};
+
+    #[test]
+    fn the_right_stick_moves_once_a_push_to_the_side_it_is_pushed_furthest() {
+        let mut rested = false;
+        assert_eq!(stick_nav(1.0, 0.0, &mut rested), None, "not yet seen at rest");
+        assert_eq!(stick_nav(0.1, -0.1, &mut rested), None);
+        assert!(rested);
+        assert_eq!(stick_nav(0.5, 0.0, &mut rested), None, "not far enough");
+        assert_eq!(stick_nav(0.7, 0.0, &mut rested), Some(Nav::Right));
+        assert_eq!(stick_nav(1.0, 0.0, &mut rested), None, "held");
+        for (x, y, nav) in [(-0.7, 0.2, Nav::Left), (0.3, 0.8, Nav::Up), (0.6, -0.65, Nav::Down)] {
+            assert_eq!(stick_nav(0.0, 0.0, &mut rested), None);
+            assert_eq!(stick_nav(x, y, &mut rested), Some(nav), "{x}, {y}");
+        }
+    }
 
     #[cfg(windows)]
     #[test]

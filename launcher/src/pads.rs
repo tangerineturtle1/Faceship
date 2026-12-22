@@ -21,7 +21,7 @@
 //! is tested on every system; `Pads`, which asks SDL (and on Windows XInput) for that list, is for
 //! Linux and Windows.
 
-use crate::capture::{AXIS_BIND_THRESHOLD, AXIS_REST_THRESHOLD, Nav};
+use crate::capture::{AXIS_BIND_THRESHOLD, AXIS_REST_THRESHOLD, Nav, stick_nav};
 use sb4_input::{Connected, Pad};
 use sb4_settings::{GamepadBind, PadButton, PadKind};
 
@@ -51,6 +51,8 @@ pub struct Watch {
     pressed: Option<GamepadBind>,
     /// Menu moves since the interface last asked.
     nav: Vec<Nav>,
+    /// And the right stick's (see [`stick_nav`]).
+    stick_nav: Vec<Nav>,
 }
 
 /// A gamepad as it was the frame before (see [`Watch::before`]).
@@ -59,6 +61,8 @@ struct Was {
     nth: usize,
     pad: Pad,
     rested: [bool; 6],
+    /// Whether the right stick has been at rest since its last menu move.
+    stick_rested: bool,
 }
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "android", windows)), allow(dead_code))]
@@ -82,12 +86,18 @@ impl Watch {
             // of one name, told from one, pressed again at every frame where one held a button.)
             let before = was.map_or(connected.pad, |was| was.pad);
             let mut rested = was.map_or([false; 6], |was| was.rested);
+            let mut stick_rested = was.is_some_and(|was| was.stick_rested);
             let mut touched = false;
             for (button, nav) in MENU {
                 if connected.pad.button(button) && !before.button(button) {
                     self.nav.push(nav);
                     touched = true;
                 }
+            }
+            let [x, y] = connected.pad.stick(false);
+            if let Some(nav) = stick_nav(x, y, &mut stick_rested) {
+                self.stick_nav.push(nav);
+                touched = true;
             }
             if let Some(bind) = connected.pad.newly_pressed(&before, &mut rested, AXIS_REST_THRESHOLD, AXIS_BIND_THRESHOLD) {
                 self.pressed = Some(bind);
@@ -97,21 +107,27 @@ impl Watch {
             if touched {
                 self.active = Some(connected.name.clone());
             }
-            next.push(Was { name: connected.name.clone(), nth, pad: connected.pad, rested });
+            next.push(Was { name: connected.name.clone(), nth, pad: connected.pad, rested, stick_rested });
         }
         self.before = next;
         self.now = list;
         if self.active.is_none() {
             self.active = self.now.first().map(|pad| pad.name.clone());
         }
-        // Keep the queue short if nothing is reading it.
-        if self.nav.len() > 16 {
-            self.nav.drain(..self.nav.len() - 16);
+        // Keep the queues short if nothing is reading them.
+        for queue in [&mut self.nav, &mut self.stick_nav] {
+            if queue.len() > 16 {
+                queue.drain(..queue.len() - 16);
+            }
         }
     }
 
     pub fn take_nav(&mut self) -> Vec<Nav> {
         std::mem::take(&mut self.nav)
+    }
+
+    pub fn take_stick_nav(&mut self) -> Vec<Nav> {
+        std::mem::take(&mut self.stick_nav)
     }
 
     pub fn take_pressed(&mut self) -> Option<GamepadBind> {
@@ -212,6 +228,11 @@ impl Pads {
     /// The menu moves made since the last call.
     pub fn take_nav(&mut self) -> Vec<Nav> {
         self.watch.take_nav()
+    }
+
+    /// The right stick's menu moves made since the last call.
+    pub fn take_stick_nav(&mut self) -> Vec<Nav> {
+        self.watch.take_stick_nav()
     }
 
     /// Reads the gamepads. Call once per frame.
@@ -334,6 +355,38 @@ mod tests {
         watch.update(vec![pushed(0.4)]);
         assert_eq!(watch.take_pressed(), None);
         assert_eq!(watch.stick(true), (0.4, 0.0));
+    }
+
+    #[test]
+    fn the_right_stick_pushed_from_rest_is_one_menu_move_of_its_own() {
+        let mut watch = Watch::new();
+        let right = |x: f32, y: f32| pad("Deck", move |p| {
+            p.set_axis(PadAxis::RightStickX, x);
+            p.set_axis(PadAxis::RightStickY, y);
+        });
+        // Pushed as the pad is first seen: no move until it has been at rest.
+        watch.update(vec![right(0.0, 1.0)]);
+        watch.update(vec![right(0.0, 1.0)]);
+        assert!(watch.take_stick_nav().is_empty());
+        watch.update(vec![right(0.0, 0.0)]);
+        watch.update(vec![right(0.0, 0.9)]);
+        assert_eq!(watch.take_stick_nav(), [Nav::Up]);
+        assert!(watch.take_nav().is_empty(), "kept apart from the buttons' moves");
+        // Held, or let back only part of the way: no second move.
+        watch.update(vec![right(0.0, 1.0)]);
+        watch.update(vec![right(0.0, 0.4)]);
+        watch.update(vec![right(0.0, 0.9)]);
+        assert!(watch.take_stick_nav().is_empty());
+        // Back to rest, then down and to the left, more to the left.
+        watch.update(vec![right(0.1, 0.0)]);
+        watch.update(vec![right(-0.8, -0.7)]);
+        assert_eq!(watch.take_stick_nav(), [Nav::Left]);
+        watch.update(vec![right(0.0, 0.0)]);
+        watch.update(vec![right(0.2, -0.7)]);
+        assert_eq!(watch.take_stick_nav(), [Nav::Down]);
+        // The left stick moves nothing.
+        watch.update(vec![pad("Deck", |p| p.set_axis(PadAxis::LeftStickX, 1.0))]);
+        assert!(watch.take_stick_nav().is_empty() && watch.take_nav().is_empty());
     }
 
     #[test]
