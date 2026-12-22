@@ -49,7 +49,8 @@ pub struct DiscHeader {
 const WII_MAGIC: u32 = 0x5D1C_9EA3;
 
 /// Reads the game ID from a disc image. The inner disc header starts at byte 0 of a plain ISO
-/// and after the container's own header otherwise (byte 512 in a standard WBFS file).
+/// and after the container's own header otherwise (byte 512 in a standard WBFS file; where its
+/// table says the disc's first block is in a NASOS one).
 pub fn read_disc_header(path: &Path) -> Result<DiscHeader, String> {
     let mut file = File::open(path).map_err(|e| format!("Can't open the file: {e}"))?;
     let mut start = [0u8; 16];
@@ -70,6 +71,13 @@ pub fn read_disc_header(path: &Path) -> Result<DiscHeader, String> {
         b"RVZ\x01" => ("RVZ", 0x58),
         b"WIA\x01" => ("WIA", 0x58),
         b"CISO" => ("CISO", 0x8000),
+        b"WII5" => {
+            let mut first = [0u8; 4];
+            file.seek(SeekFrom::Start(0x5C))
+                .and_then(|_| file.read_exact(&mut first))
+                .map_err(|_| "The file is too small to be a disc image".to_string())?;
+            ("NASOS", u64::from(u32::from_le_bytes(first)) * 0x100)
+        }
         [0x01, 0xC0, 0x0B, 0xB1] => {
             return Err("GCZ images are compressed; convert it to ISO or WBFS first".into());
         }
@@ -364,11 +372,11 @@ pub struct GameChecks {
 impl GameChecks {
     pub fn run(game: &GameSettings) -> GameChecks {
         let disc_image = check_disc_image(game.disc_image.as_deref());
-        // WIA and RVZ images keep the game's data decrypted: no key is needed to read them.
+        // WIA, RVZ and NASOS images keep the game's data decrypted: no key is needed to read them.
         let keyless = disc_image.is_usable()
             .then(|| game.disc_image.as_deref().and_then(|path| read_disc_header(path).ok()))
             .flatten()
-            .filter(|header| matches!(header.container, "WIA" | "RVZ"));
+            .filter(|header| matches!(header.container, "WIA" | "RVZ" | "NASOS"));
         // (Whatever key file is set, missing or not: it is not read.)
         let common_key = match keyless {
             Some(header) => Check::Good(format!("No key needed for a {} image", header.container)),
@@ -671,12 +679,16 @@ mod tests {
     }
 
     #[test]
-    fn a_wia_or_rvz_image_needs_no_key() {
+    fn a_wia_rvz_or_nasos_image_needs_no_key() {
         let dir = scratch("keyless");
         let header = disc_header(b"SB4E01", true);
-        for (magic, container) in [(b"RVZ\x01", "RVZ"), (b"WIA\x01", "WIA")] {
-            let mut start = vec![0u8; 0x58];
+        // (NASOS: the table's first entry, at 0x5C, puts the disc's first block at 0x200.)
+        for (magic, container, size) in [(b"RVZ\x01", "RVZ", 0x58), (b"WIA\x01", "WIA", 0x58), (b"WII5", "NASOS", 0x200)] {
+            let mut start = vec![0u8; size];
             start[..4].copy_from_slice(magic);
+            if container == "NASOS" {
+                start[0x5C..0x60].copy_from_slice(&2u32.to_le_bytes());
+            }
             let path = dir.join(format!("game.{}", container.to_lowercase()));
             write(&path, &[&start, &header]);
             let game = GameSettings { disc_image: Some(path.clone()), ..GameSettings::default() };

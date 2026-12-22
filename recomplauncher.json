@@ -6,10 +6,10 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your copy of Super Mario Galaxy 2 (North America, Europe, Japan or Asia): an RVZ or WIA image made with Dolphin, an ISO, WBFS or CISO image (with the Wii's common key), or a folder Dolphin extracted it to.",
+      "label": "Your copy of Super Mario Galaxy 2 (North America, Europe, Japan or Asia): an RVZ or WIA image made with Dolphin, a NASOS image (.iso.dec), an ISO, WBFS or CISO image (with the Wii's common key), or a folder Dolphin extracted it to.",
       "role": "game",
       "formats": [
-        { "type": "file", "extensions": ["rvz", "wia"] },
+        { "type": "file", "extensions": ["rvz", "wia", "dec"] },
         { "type": "file", "extensions": ["iso", "wbfs", "ciso"], "requires": ["key"] },
         { "type": "folder" }
       ],

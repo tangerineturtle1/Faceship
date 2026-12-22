@@ -76,7 +76,7 @@ launcher ──► settings.toml ──► sb4 runtime binary ◄─────
 
 | Crate | Job |
 |---|---|
-| `crates/disc` | WBFS, CISO, WIA, RVZ and ISO containers, Wii partition table, ticket/title-key decryption, 0x8000-byte cluster decryption, file-system table, extraction. WIA and RVZ (Dolphin's formats: bzip2, LZMA, LZMA2, Zstandard or none, and RVZ's junk filler made again from its seed) keep the partitions' data decrypted, so they are read with no key; checked against Dolphin: see *Disc images and the game folder* |
+| `crates/disc` | WBFS, CISO, WIA, RVZ, NASOS and ISO containers, Wii partition table, ticket/title-key decryption, 0x8000-byte cluster decryption, file-system table, extraction. WIA and RVZ (Dolphin's formats: bzip2, LZMA, LZMA2, Zstandard or none, and RVZ's junk filler made again from its seed) keep the partitions' data decrypted, so they are read with no key; checked against Dolphin: see *Disc images and the game folder* |
 | `crates/dol` | DOL executable loader: text/data sections, BSS, entry point |
 | `crates/ppc` | Broadway (Gekko-family) decoder and disassembler: integer, branch, FPU, paired-single, load/store-quantized, system instructions |
 | `crates/recomp` | Function discovery, control-flow graphs, jump-table recovery, Rust code generation |
@@ -4544,7 +4544,17 @@ the LZMA2 RVZ). Two of Dolphin's own faults, which images made with them carry: 
 WBFS straight to RVZ or WIA asserts (`DataSizeType::Accurate`, `WIABlob.cpp`) and, if told to
 go on, records the size of a dual-layer disc (9,399,959,552 bytes); convert from an ISO
 instead. And DolphinTool crashes writing a WIA with groups over 2 MiB, in every compression,
-leaving a half-written file. Not checked: a `.wbfs` or `.iso` with a real common key, as none
+leaving a half-written file.
+
+NASOS images (`.iso.dec`, magic `WII5`, single-layer discs only) are read with no key too: a
+little-endian `u32` table after a 0x5C-byte header says where each 0x400-byte block of the disc
+is, in units of 0x100 bytes, or 0xFFFFFFFF for junk filler that is not stored (read as zeros).
+The partitions' data is decrypted. Checked on 21 December 2026 with a USA image on Linux: the
+data of both partitions matches the disc's own hashes (H3 against the TMD), none of the game's
+3,935 files touches a block that is not stored, `main.dol` is the known one, and the game built
+from it plays. Not checked: dual-layer images and the other versions' discs.
+
+Not checked: a `.wbfs` or `.iso` with a real common key, as none
 was set on this PC.
 
 The launcher also looks after the game's save (Game Files: Import Save, Save Options;

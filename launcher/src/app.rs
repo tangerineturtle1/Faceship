@@ -156,7 +156,7 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
     let say = |text: &str| sb4_look::words::say_in(language, text);
     let Some(image) = rfd::FileDialog::new()
         .set_title(say("Choose your disc image"))
-        .add_filter(say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso"])
+        .add_filter(say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso", "dec"])
         .add_filter(say("All files"), &["*"])
         .pick_file()
     else {

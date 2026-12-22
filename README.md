@@ -103,8 +103,8 @@ target/release/sb4 extract <disc image> --out extracted
 ```
 
 or let the setup program do it (see [Installing](#installing)), or use the launcher's Extract
-Disc, or Dolphin (right-click the game, Properties, Filesystem, Extract Entire Disc). WIA and RVZ
-images need nothing else. WBFS, ISO and CISO images are encrypted: they also need the Wii's
+Disc, or Dolphin (right-click the game, Properties, Filesystem, Extract Entire Disc). WIA, RVZ
+and NASOS (`.iso.dec`) images need nothing else. WBFS, ISO and CISO images are encrypted: they also need the Wii's
 common key, which you supply as a file with `--common-key <file>` (the setup program looks for a
 small file with "key" in its name beside the image or itself, checks it against the disc, and
 otherwise asks for it).

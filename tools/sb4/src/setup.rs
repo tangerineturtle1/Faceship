@@ -49,8 +49,8 @@ pub(crate) fn source_id() -> Option<String> {
 /// removes those a newer release no longer has, and nothing else.
 const MANIFEST: &str = ".setup-files";
 
-/// The disc images `sb4_disc` reads, by their names' endings.
-pub(crate) const IMAGE_EXTENSIONS: &[&str] = &["iso", "wbfs", "ciso", "wia", "rvz"];
+/// The disc images `sb4_disc` reads, by their names' endings (`dec`: NASOS's `.iso.dec`).
+pub(crate) const IMAGE_EXTENSIONS: &[&str] = &["iso", "wbfs", "ciso", "wia", "rvz", "dec"];
 
 /// What the extracted game takes on the drive (1.3 GB), with a margin.
 pub(crate) const GAME_GB: f64 = 2.0;

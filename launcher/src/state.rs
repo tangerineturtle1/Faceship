@@ -978,7 +978,7 @@ impl State {
                     .pick_folder(),
                 PathTarget::DiscImage => dialog
                     .set_title(&say("Choose your disc image"))
-                    .add_filter(&say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso"])
+                    .add_filter(&say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso", "dec"])
                     .add_filter(&say("All files"), &["*"])
                     .pick_file(),
                 PathTarget::CommonKey => dialog

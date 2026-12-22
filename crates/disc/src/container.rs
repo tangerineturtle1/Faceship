@@ -1,5 +1,5 @@
-//! Disc image containers: WBFS (sparse block container), CISO and plain ISO; WIA and RVZ are in
-//! `wia.rs`.
+//! Disc image containers: WBFS (sparse block container), CISO, NASOS (`.iso.dec`) and plain ISO;
+//! WIA and RVZ are in `wia.rs`.
 
 use crate::{Error, Result};
 use std::fs::File;
@@ -35,6 +35,7 @@ pub fn open_image(path: &Path) -> Result<Box<dyn DiscImage>> {
         b"WBFS" => Ok(Box::new(Wbfs::open(file)?)),
         b"RVZ\x01" | b"WIA\x01" => Ok(Box::new(crate::wia::Wia::open(file)?)),
         b"CISO" => Ok(Box::new(Ciso::open(file)?)),
+        b"WII5" => Ok(Box::new(Nasos::open(file)?)),
         _ => Ok(Box::new(RawIso { file })),
     }
 }
@@ -112,6 +113,58 @@ impl DiscImage for Ciso {
     }
     fn kind(&self) -> &'static str {
         "CISO"
+    }
+}
+
+/// A NASOS image (`.iso.dec`) of a single-layer Wii disc: a 0x5C-byte header starting with the
+/// magic word, then a little-endian `u32` for each 0x400-byte block of the disc, which says where
+/// the block is in the file in units of 0x100 bytes, or is `NASOS_MISSING` for the disc's junk
+/// filler, which is not stored and reads as zeros here. The clusters are where the disc has them,
+/// with their data decrypted (their hash blocks are left as they were, and are not read).
+pub struct Nasos {
+    file: File,
+    table: Vec<u32>,
+}
+
+const NASOS_HEADER: u64 = 0x5C;
+const NASOS_BLOCK: u64 = 0x400;
+const NASOS_MISSING: u32 = u32::MAX;
+/// The size of a single-layer Wii disc.
+const WII_DISC_SIZE: u64 = 4_699_979_776;
+
+impl Nasos {
+    pub fn open(mut file: File) -> Result<Self> {
+        let mut raw = vec![0u8; (WII_DISC_SIZE / NASOS_BLOCK) as usize * 4];
+        file.seek(SeekFrom::Start(NASOS_HEADER))?;
+        file.read_exact(&mut raw)?;
+        let table = raw.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+        Ok(Nasos { file, table })
+    }
+}
+
+impl DiscImage for Nasos {
+    fn read_at(&mut self, mut offset: u64, mut buf: &mut [u8]) -> Result<()> {
+        while !buf.is_empty() {
+            let within = offset % NASOS_BLOCK;
+            let n = buf.len().min((NASOS_BLOCK - within) as usize);
+            let (head, tail) = buf.split_at_mut(n);
+            match self.table.get((offset / NASOS_BLOCK) as usize).copied().unwrap_or(NASOS_MISSING) {
+                NASOS_MISSING => head.fill(0),
+                at => {
+                    self.file.seek(SeekFrom::Start(at as u64 * 0x100 + within))?;
+                    self.file.read_exact(head)?;
+                }
+            }
+            buf = tail;
+            offset += n as u64;
+        }
+        Ok(())
+    }
+    fn kind(&self) -> &'static str {
+        "NASOS"
+    }
+    fn keeps_decrypted(&self) -> bool {
+        true
     }
 }
 
@@ -237,6 +290,39 @@ mod tests {
         image.read_at(9 * size as u64, &mut last).unwrap();
         assert_eq!(last, [0; 4]);
         assert!(!image.keeps_decrypted());
+        drop(image);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_nasos_image_reads_its_blocks_where_the_table_says_and_the_others_as_zeros() {
+        // The disc's blocks 0 and 2 are stored, the later one first; block 1 is not.
+        let blocks = (WII_DISC_SIZE / NASOS_BLOCK) as usize;
+        let data = (NASOS_HEADER as usize + blocks * 4).next_multiple_of(0x100);
+        let mut file = vec![0u8; NASOS_HEADER as usize];
+        file[0..4].copy_from_slice(b"WII5");
+        file.resize(NASOS_HEADER as usize + blocks * 4, 0xFF);
+        for (block, at) in [(0usize, data + 0x400), (2, data)] {
+            let entry = NASOS_HEADER as usize + block * 4;
+            file[entry..entry + 4].copy_from_slice(&((at / 0x100) as u32).to_le_bytes());
+        }
+        file.resize(data, 0);
+        file.extend([0xA2u8; 0x400]);
+        file.extend([0xA0u8; 0x400]);
+        let path = scratch("nasos").join("disc.iso.dec");
+        std::fs::write(&path, &file).unwrap();
+        let mut image = open_image(&path).unwrap();
+        assert_eq!(image.kind(), "NASOS");
+        assert!(image.keeps_decrypted());
+        // Across the end of block 0, all of the missing block 1 and into block 2.
+        let mut buf = vec![0xFFu8; 0x400 + 32];
+        image.read_at(0x400 - 16, &mut buf).unwrap();
+        assert!(buf[..16].iter().all(|&b| b == 0xA0));
+        assert!(buf[16..16 + 0x400].iter().all(|&b| b == 0));
+        assert!(buf[16 + 0x400..].iter().all(|&b| b == 0xA2));
+        // Past the disc's end: zeros.
+        image.read_at(WII_DISC_SIZE, &mut buf).unwrap();
+        assert!(buf.iter().all(|&b| b == 0));
         drop(image);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
