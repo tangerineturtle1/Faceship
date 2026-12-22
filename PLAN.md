@@ -3719,6 +3719,16 @@ now moves a frame a second a step (it was five, so 59 could not be had).
   0.04 and 1.2), its zoomed view by 0.24 (the fade: 3.8; worlds 2, 4 and 5 differ by their nebulas'
   animation, whichever build), and
   Cloudy Court and Dig Mine flicker as with the fade (10 and 5; v1.0.0 38 and 26).
+- *A sky is known by being where the eye is, give or take the game's rounding*: the game takes the
+  camera's place away from the sky's in 32-bit floats, which leaves up to 0.013 in Puzzle Plank
+  (`HomeCenterGalaxy`, some 34000 out) and 0.025 in Cloudy Court. With 0.01 allowed, the sky was a
+  solid surface now and then: for a picture at a time the shadow of its own clouds lay on it, a dark
+  copy of them (issue 72), and in Cloudy Court, where it lasted (frames 2516 to 2564 of a run standing
+  still), the ground was 8 levels of 255 darker, and came back over a second. 1 is allowed now
+  (`AT_THE_EYE` in renderer.rs); in those two, the hub, Cosmic Cove and Peach's castle nothing but a
+  sky came within 50. Checked on an RTX 4090 (driver 621.47) with DLSS Ray Reconstruction, the same
+  scripted run before and after (`--stage HomeCenterGalaxy:1 --place 30900,4250,36050@f2440`): the
+  shadow at frames 2572 and 2595 each time, and at none.
 - *What is seen through and the game's glows are in the scene too*: grass cards, leaves, smoke,
   particles and water let the light through as much as what is behind them shows through them
   (what their alpha leaves, and their colour in the rest, as the console blends them: a dark

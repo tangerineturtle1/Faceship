@@ -3443,13 +3443,21 @@ fn texture_placing(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>)
     placing
 }
 
+/// How near the eye a model that goes with the camera is, at most (across, up and ahead, added
+/// up). Not quite at it: the game takes the camera's place in the level away from the sky's, the
+/// same, in 32-bit floats, and what is left is their rounding, more the further out in the level
+/// the camera is. (In Puzzle Plank, some 34000 out, up to 0.013, and in Cloudy Court 0.025: with
+/// 0.01 here the sky was a solid surface for a picture now and then, and the shadow of its own
+/// clouds flashed on it. The levels go out to 173000, for some 0.1. Nothing else came within 50.)
+const AT_THE_EYE: f32 = 1.0;
+
 /// Whether a draw's first position matrix (its blocks') puts the model where the eye is: a sky
 /// that goes with the camera.
 fn centred_on_eye(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> bool {
     let m = |r: u32, c: u32| word_at(consts, blended, blocks.matrices + r * 4 + c).map(f32::from_bits);
     let (Some(x), Some(y), Some(z)) = (m(0, 3), m(1, 3), m(2, 3)) else { return false };
     // (Most are far from the eye: the rest is not asked for them.)
-    if !(x.abs() + y.abs() + z.abs() < 0.01) {
+    if !(x.abs() + y.abs() + z.abs() < AT_THE_EYE) {
         return false;
     }
     let across = (0..3).filter_map(|r| m(r, 0)).map(|v| v * v).sum::<f32>();
@@ -11987,6 +11995,46 @@ mod tests {
         assert_eq!(levels_of_detail(one, false, true, false, HdShown::Plain(16)), (0.0, 2.0, 0.0, true));
         assert_eq!(levels_of_detail(one, false, true, false, HdShown::Plain(8)), (0.0, 1.0, 0.0, true));
         assert_eq!(levels_of_detail(one, false, true, false, HdShown::Plain(-8)), (0.0, 0.0, 0.0, true));
+    }
+
+    #[test]
+    fn a_sky_is_at_the_eye_however_far_out_in_the_level_the_camera_is() {
+        // A model at `model` seen by a camera at `eye` turned by `turn`, as the game makes its
+        // matrix: the camera's place turned and taken away, all in 32-bit floats.
+        let seen = |eye: [f32; 3], model: [f32; 3], turn: f32, scale: f32| {
+            let ((s, c), (t, d)) = (turn.sin_cos(), (turn * 0.37).sin_cos());
+            let rows = [[c, 0.0, -s], [s * t, d, c * t], [s * d, -t, c * d]];
+            let mut consts = vec![0u32; 12];
+            for (r, row) in rows.iter().enumerate() {
+                let along = |p: [f32; 3]| row[0] * p[0] + row[1] * p[1] + row[2] * p[2];
+                // (The camera's own place is worked out with more digits, and rounded once.)
+                let away = -(0..3).map(|k| f64::from(row[k]) * f64::from(eye[k])).sum::<f64>() as f32;
+                for k in 0..3 {
+                    consts[r * 4 + k] = (row[k] * scale).to_bits();
+                }
+                consts[r * 4 + 3] = (along(model) + away).to_bits();
+            }
+            consts
+        };
+        let off = |consts: &[u32]| (0..3).map(|r| f32::from_bits(consts[r * 4 + 3]).abs()).sum::<f32>();
+        let blocks = Blocks::default();
+        // Puzzle Plank's camera, and one as far out as the levels go, in many directions.
+        let mut most = 0.0f32;
+        for eye in [[33750.0, 3900.0, 33300.0], [172973.0, 145590.0, 140200.0]] {
+            for step in 0..2000 {
+                let turn = step as f32 * 0.00314;
+                let consts = seen(eye, eye, turn, 1.0);
+                most = most.max(off(&consts));
+                assert!(centred_on_eye(&blocks, &consts, None), "{eye:?} turned {turn}: {} off", off(&consts));
+                // What stands near the camera is not a sky.
+                let beside = seen(eye, [eye[0], eye[1] + 50.0, eye[2]], turn, 1.0);
+                assert!(!centred_on_eye(&blocks, &beside, None), "{eye:?} turned {turn}");
+            }
+        }
+        // (The rounding is there, and more than the hundredth that was once allowed.)
+        assert!(most > 0.01 && most < AT_THE_EYE / 4.0, "{most}");
+        // Nor is a model shrunk to nothing.
+        assert!(!centred_on_eye(&blocks, &seen([0.0; 3], [0.0; 3], 1.0, 0.0), None));
     }
 
     #[test]
