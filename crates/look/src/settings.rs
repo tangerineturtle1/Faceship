@@ -959,8 +959,7 @@ pub fn question(
         for (i, label) in buttons.into_iter().enumerate() {
             let side = if i == 0 { -1.0 } else { 1.0 };
             let button = Rect::from_center_size(pos2(rect.center().x + side * 110.0 * s, rect.bottom() - 52.0 * s), vec2(190.0 * s, 48.0 * s));
-            let kind = if *focus == i { Kind::Primary } else { Kind::Normal };
-            if widgets::button(ui, cx, button, Id::new((format!("{name}_button"), i)), label, kind, true) {
+            if widgets::question_button(ui, cx, button, Id::new((format!("{name}_button"), i)), label, *focus == i, true) {
                 answer = Some(i == 0);
             }
         }
@@ -1010,8 +1009,7 @@ pub fn choose(
         for (i, (label, enabled)) in buttons.iter().enumerate() {
             let left = rect.center().x - total / 2.0 + (width + gap) * i as f32;
             let button = Rect::from_min_size(pos2(left, rect.bottom() - 76.0 * s), vec2(width, 48.0 * s));
-            let kind = if *focus == i { Kind::Primary } else { Kind::Normal };
-            if widgets::button(ui, cx, button, Id::new((format!("{name}_button"), i)), label, kind, *enabled) {
+            if widgets::question_button(ui, cx, button, Id::new((format!("{name}_button"), i)), label, *focus == i, *enabled) {
                 answer = Some(i);
             }
         }

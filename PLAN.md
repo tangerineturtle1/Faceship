@@ -5215,7 +5215,9 @@ overrides.
   menu (the launcher has Back after the pages instead), and F2 close it too. The bar stays on
   the item the pointer was last over, and the keys go on from there; the open page follows only
   keys and clicks. Quit Game, last, in the window and in a headset, asks "Quit the game?"
-  (what was done since the game last saved is lost) with Keep Playing chosen, and on a yes ends
+  (what was done since the game last saved is lost) with Keep Playing chosen and lit, as the
+  pointer lights a button (a slightly deeper blue alone was not seen; not lit while fingers are
+  used, since they have no position to show), as in the launcher's questions, and on a yes ends
   the game as closing its window does. Restart Game, above it, asks the same way and then starts
   the game again from its beginning: the window closes and the renderer is settled as for
   quitting (the pipeline cache written, the card idle; its objects are left to the system),

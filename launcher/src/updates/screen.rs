@@ -602,8 +602,8 @@ impl State {
                 let size = vec2(210.0 * s, 46.0 * s);
                 let stay = Rect::from_center_size(pos2(rect.center().x - 120.0 * s, y), size);
                 let go = Rect::from_center_size(pos2(rect.center().x + 120.0 * s, y), size);
-                keep = widgets::button(ui, cx, stay, Id::new("update_quit_keep"), staying, if leaving { Kind::Normal } else { Kind::Primary }, true);
-                leave = widgets::button(ui, cx, go, Id::new("update_quit_leave"), "Close Anyway", if leaving { Kind::Primary } else { Kind::Normal }, true);
+                keep = widgets::question_button(ui, cx, stay, Id::new("update_quit_keep"), staying, !leaving, true);
+                leave = widgets::question_button(ui, cx, go, Id::new("update_quit_leave"), "Close Anyway", leaving, true);
             });
             if keep || cx.nav.back || (cx.nav.select && !leaving) {
                 self.updates.ask_quit = false;

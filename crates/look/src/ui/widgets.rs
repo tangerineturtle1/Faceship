@@ -12,7 +12,7 @@
 //! Sizes passed in are already scaled; `cx.s` is used only for small details.
 
 use super::theme::{BoxStyle, CutKind, Face, Fade, Ink, Pic};
-use super::{Cx, NavInput, Sfx, color, fade, mix, phone};
+use super::{Cx, NavInput, Sfx, by_finger, color, fade, mix, phone};
 use crate::gamefiles::Check;
 use egui::scroll_area::ScrollAreaOutput;
 use egui::{Align2, Color32, Id, Rect, Sense, Ui, pos2, vec2};
@@ -517,12 +517,48 @@ pub fn button(
     kind: Kind,
     enabled: bool,
 ) -> bool {
+    lit_button(ui, cx, rect, id, label, kind, enabled, false)
+}
+
+/// One of a question's buttons: [`button`], `focused` while the keys and the gamepad are on it,
+/// which lights it as the pointer does. A slightly deeper blue alone was not seen.
+#[track_caller]
+pub fn question_button(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    id: Id,
+    label: &str,
+    focused: bool,
+    enabled: bool,
+) -> bool {
+    let kind = if focused { Kind::Primary } else { Kind::Normal };
+    lit_button(ui, cx, rect, id, label, kind, enabled, keys_light(focused, by_finger()))
+}
+
+/// Whether the keys' place lights a button: not while fingers are used, which have no place.
+fn keys_light(focused: bool, by_finger: bool) -> bool {
+    focused && !by_finger
+}
+
+#[track_caller]
+#[allow(clippy::too_many_arguments)]
+fn lit_button(
+    ui: &Ui,
+    cx: &Cx,
+    rect: Rect,
+    id: Id,
+    label: &str,
+    kind: Kind,
+    enabled: bool,
+    keys_on: bool,
+) -> bool {
     let response = ui.interact(rect, id, sense(enabled));
     let hovered = enabled && response.hovered();
     if hovered {
         cx.hover(id);
     }
-    let hot = lit(hovered);
+    let hot = lit(hovered || enabled && keys_on);
     let pressed = enabled && response.is_pointer_button_down_on();
     let alpha = if enabled { 1.0 } else { 0.4 };
     let drawn = if pressed {
@@ -1535,5 +1571,17 @@ impl Rows {
         let lines = status_lines(cx, self.width(), check);
         let rect = self.strip(24.0 + NOTE_LINE * (lines.len() - 1) as f32);
         status_line(ui, cx, rect, check);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keys_light;
+
+    #[test]
+    fn a_questions_focused_button_is_lit_for_the_keys_and_not_for_fingers() {
+        assert!(keys_light(true, false));
+        assert!(!keys_light(false, false));
+        assert!(!keys_light(true, true), "fingers have no place to show");
     }
 }
