@@ -100,6 +100,21 @@ class BundleImportsTest {
     }
 
     @Test
+    fun `into a shared folder that has the files, only the program is said to come in`() {
+        val shared = File(temp.root, "storage/FaceShip")
+        val picked = bundle(File(temp.root, "picked.zip"))
+        val imports = imports { source(picked) }
+
+        imports.start(shared)
+        assertEquals("done:0", endOf(imports))
+        assertTrue(File(shared, "extracted/sys/main.dol").isFile)
+        assertFalse(File(home, "extracted").exists())
+
+        imports.start(shared)
+        assertEquals("done:program", endOf(imports))
+    }
+
+    @Test
     fun `the newest copy is taken, and other files are left alone`() {
         val old = bundle(File(drops, "faceship-game-old.zip"), sha = "0".repeat(64)).apply { setLastModified(1_000_000) }
         val other = File(drops, "holiday.zip").apply { writeText("not ours") }

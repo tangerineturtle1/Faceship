@@ -7,6 +7,10 @@
 //! The app's folder (`home`) holds everything: the game (`extracted`), the saves (`nand`), the HD
 //! texture pack (`hd/pack`), a graphics driver of the player's own (`driver`), the settings
 //! (`sb4-recomp`), and `import`, where a game bundle copied in over USB is looked for.
+//!
+//! The game files and the HD texture pack may be in a folder of the player's own instead (its
+//! `extracted` and `hd/pack`), which more than one copy of the app can read: the app reads it by
+//! its path, with Android's "All files access". The saves and the rest stay in `home`.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -26,7 +30,12 @@ pub struct Host {
     calls: Arc<dyn Calls>,
     /// The game's folder, where it is not the one in `home` (a test's own).
     game: Option<PathBuf>,
+    /// The player's own folder the game files and HD texture pack are read from, if any.
+    shared: Option<PathBuf>,
 }
+
+/// The game files' folder in the app's folder, or in a folder of the player's own.
+pub const GAME_FILES: &str = "extracted";
 
 impl std::fmt::Debug for Host {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -55,6 +64,49 @@ impl Pick {
             Pick::ModArchive => "mod",
             Pick::Driver => "driver",
         }
+    }
+}
+
+/// What came of asking the player for a folder of their own to read the game from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderPick {
+    Chosen(PathBuf),
+    /// The player backed out.
+    Nothing,
+    /// Android's "All files access" was not given, so the app could not read it by its path.
+    NoAccess,
+    /// A folder of another app's (a cloud drive's), which has no path.
+    NotLocal,
+}
+
+impl FolderPick {
+    /// `folder:<path>`, `no_access`, `not_local`, or nothing where the player backed out.
+    fn parse(answer: &str) -> Result<FolderPick, String> {
+        match answer {
+            "" => Ok(FolderPick::Nothing),
+            "no_access" => Ok(FolderPick::NoAccess),
+            "not_local" => Ok(FolderPick::NotLocal),
+            _ => match answer.strip_prefix("folder:").filter(|path| !path.is_empty()) {
+                Some(path) => Ok(FolderPick::Chosen(PathBuf::from(path))),
+                None => Err(format!("the folder picker's answer was not understood ({answer})")),
+            },
+        }
+    }
+}
+
+/// The folder of the player's own that `picked` stands for: the one that holds `extracted` and
+/// `hd/pack`. A game files folder named `extracted` itself stands for the one it is in; another
+/// that holds the game files itself would leave nowhere for the HD texture pack.
+pub fn shared_folder(picked: &Path) -> Result<PathBuf, &'static str> {
+    if std::fs::read_dir(picked).is_err() {
+        return Err("This app can't read the folder. Allow it All files access in Android's settings, or choose another.");
+    }
+    if !picked.join("sys").join("main.dol").is_file() {
+        return Ok(picked.to_path_buf());
+    }
+    match picked.parent() {
+        Some(parent) if picked.file_name().is_some_and(|name| name == GAME_FILES) => Ok(parent.to_path_buf()),
+        _ => Err("This folder holds the game files themselves. Put them in a folder named extracted inside the folder you choose, as a game bundle has them, and choose that one."),
     }
 }
 
@@ -263,7 +315,20 @@ fn flag(on: bool) -> &'static str {
 
 impl Host {
     pub fn new(home: PathBuf, calls: Arc<dyn Calls>) -> Host {
-        Host { home, calls, game: None }
+        Host { home, calls, game: None, shared: None }
+    }
+
+    /// The same, with the game files and HD texture pack read from `folder` of the player's own,
+    /// or from the app's folder again where it is none.
+    pub fn with_shared(mut self, folder: Option<PathBuf>) -> Host {
+        self.game = folder.as_ref().map(|folder| folder.join(GAME_FILES));
+        self.shared = folder;
+        self
+    }
+
+    /// The player's own folder the game is read from, where it is not the app's.
+    pub fn shared(&self) -> Option<&Path> {
+        self.shared.as_deref()
     }
 
     /// The same, with the game in another folder.
@@ -287,9 +352,11 @@ impl Host {
         self.home.join("nand")
     }
 
-    /// The finished HD texture pack, where there is one.
+    /// The finished HD texture pack, where there is one: the shared folder's where it has one,
+    /// as the app tells the game.
     pub fn hd_pack(&self) -> Option<PathBuf> {
-        Some(sb4_hd::pack_dir_in_checkout(&self.home)).filter(|dir| sb4_hd::is_complete(dir))
+        let shared = self.shared.as_deref().map(sb4_hd::pack_dir_in_checkout).filter(|dir| dir.is_dir());
+        Some(shared.unwrap_or_else(|| sb4_hd::pack_dir_in_checkout(&self.home))).filter(|dir| sb4_hd::is_complete(dir))
     }
 
     /// What the game wrote as it ran.
@@ -346,9 +413,21 @@ impl Host {
     }
 
     /// Starts importing a game bundle: the one waiting in the `import` folder, else the one the
-    /// player picks. Followed with [`Host::import`].
+    /// player picks. Its game files and HD texture pack go to the shared folder, where there is
+    /// one. Followed with [`Host::import`].
     pub fn start_import(&self) {
-        self.told("import", &[]);
+        self.told("import", &[&self.shared_said()]);
+    }
+
+    /// Asks the player for a folder of their own to read the game from: Android's "All files
+    /// access" first, where it is not given yet, then the system's folder picker.
+    pub fn pick_game_folder(&self) -> Result<FolderPick, String> {
+        FolderPick::parse(&self.calls.call("game_folder", &[])?)
+    }
+
+    /// The shared folder, as the app is told it: nothing for the app's own.
+    fn shared_said(&self) -> String {
+        self.shared.as_deref().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     /// How the import does. One that has ended is told of once.
@@ -366,7 +445,8 @@ impl Host {
 
     /// Starts the game, over the launcher.
     pub fn play(&self, run: &Run) -> Result<(), String> {
-        let mut args = vec![flag(run.system_driver)];
+        let shared = self.shared_said();
+        let mut args = vec![flag(run.system_driver), &shared];
         args.extend(run.args.iter().map(String::as_str));
         self.calls.call("play", &args).map(drop)
     }
@@ -540,11 +620,86 @@ mod tests {
         calls.fail("play", "no activity");
         let run = Run { system_driver: true, args: vec!["--one".into()] };
         assert_eq!(host.play(&run), Err("no activity".into()));
-        assert_eq!(calls.calls("play"), [["1", "--one"]]);
+        assert_eq!(calls.calls("play"), [["1", "", "--one"]]);
         calls.fail("playing", "gone");
         assert!(!host.playing());
         assert!(host.progress("Working", 1, 2, "Stop"));
         calls.answer("progress", "stop");
         assert!(!host.progress("Working", 1, 2, "Stop"));
+    }
+
+    #[test]
+    fn a_folder_of_the_players_own_is_told_to_the_app_and_read_from() {
+        let (host, calls) = pretend();
+        assert_eq!(host.game_folder(), PathBuf::from("home/extracted"));
+        let shared = host.clone().with_shared(Some(PathBuf::from("/storage/emulated/0/FaceShip")));
+        assert_eq!(shared.game_folder(), PathBuf::from("/storage/emulated/0/FaceShip/extracted"));
+        // The saves stay the app's.
+        assert_eq!(shared.nand(), PathBuf::from("home/nand"));
+        shared.play(&Run::default()).unwrap();
+        shared.start_import();
+        host.start_import();
+        assert_eq!(calls.calls("play"), [["0", "/storage/emulated/0/FaceShip"]]);
+        assert_eq!(calls.calls("import"), [["/storage/emulated/0/FaceShip"], [""]]);
+        assert_eq!(shared.with_shared(None).game_folder(), PathBuf::from("home/extracted"));
+
+        assert_eq!(FolderPick::parse(""), Ok(FolderPick::Nothing));
+        assert_eq!(FolderPick::parse("no_access"), Ok(FolderPick::NoAccess));
+        assert_eq!(FolderPick::parse("not_local"), Ok(FolderPick::NotLocal));
+        assert_eq!(FolderPick::parse("folder:/storage/1A2B-3C4D/My: Games"), Ok(FolderPick::Chosen("/storage/1A2B-3C4D/My: Games".into())));
+        assert!(FolderPick::parse("folder:").is_err());
+        calls.answer("game_folder", "folder:/storage/emulated/0/FaceShip");
+        assert_eq!(host.pick_game_folder(), Ok(FolderPick::Chosen("/storage/emulated/0/FaceShip".into())));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sb4-launcher-shared-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_folder_picked_is_the_one_that_holds_the_game_files() {
+        let dir = scratch("picked");
+        let root = dir.join("FaceShip");
+        let game = root.join(GAME_FILES);
+        std::fs::create_dir_all(game.join("sys")).unwrap();
+        // Empty yet, to be filled by an import.
+        assert_eq!(shared_folder(&root), Ok(root.clone()));
+        std::fs::write(game.join("sys").join("main.dol"), b"dol").unwrap();
+        assert_eq!(shared_folder(&root), Ok(root.clone()));
+        // The game files' own folder, named as the app names it.
+        assert_eq!(shared_folder(&game), Ok(root.clone()));
+        let elsewhere = dir.join("SMG2");
+        std::fs::create_dir_all(elsewhere.join("sys")).unwrap();
+        std::fs::write(elsewhere.join("sys").join("main.dol"), b"dol").unwrap();
+        assert!(shared_folder(&elsewhere).unwrap_err().contains("named extracted"));
+        assert!(shared_folder(&dir.join("gone")).unwrap_err().contains("can't read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_shared_folders_hd_pack_comes_first() {
+        let dir = scratch("hd");
+        let home = dir.join("home");
+        let shared = dir.join("shared");
+        let (_, calls) = pretend();
+        let host = Host::new(home.clone(), calls).with_shared(Some(shared.clone()));
+        let finish = |root: &Path| {
+            let pack = sb4_hd::pack_dir_in_checkout(root);
+            std::fs::create_dir_all(&pack).unwrap();
+            let manifest = sb4_hd::Manifest { version: sb4_hd::PACK_VERSION, model: "test".into(), textures: 1, versions: Vec::new() };
+            std::fs::write(pack.join(sb4_hd::MANIFEST), manifest.to_text()).unwrap();
+            pack
+        };
+        assert_eq!(host.hd_pack(), None);
+        let own = finish(&home);
+        assert_eq!(host.hd_pack(), Some(own), "none in the shared folder: the app's own");
+        std::fs::create_dir_all(sb4_hd::pack_dir_in_checkout(&shared)).unwrap();
+        assert_eq!(host.hd_pack(), None, "the shared folder's, unfinished, and not the app's in its place");
+        let theirs = finish(&shared);
+        assert_eq!(host.hd_pack(), Some(theirs));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

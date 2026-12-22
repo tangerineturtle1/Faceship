@@ -327,6 +327,123 @@ class GameBundleImporterTest {
         assertEquals(BundleRecovery.Nothing, importer().recover { }.getOrThrow())
     }
 
+    private val shared: File get() = File(temp.root, "storage/FaceShip")
+    private val sharedStaging: File get() = File(shared, "${GameBundleImporter.STAGING_DIR}-app")
+    private val sharedMarker: File get() = File(shared, GameBundleImporter.SHARED_MARKER)
+
+    /** Every game file and HD file is in [root] as the bundle has them. */
+    private fun assertBundleIn(root: File) {
+        (gameFiles + hdFiles).forEach { (path, bytes) -> assertTrue(path, File(root, path).readBytes().contentEquals(bytes)) }
+    }
+
+    @Test
+    fun `into a shared folder the game files go there and the library to the app`() = runTest {
+        val freeAsked = mutableListOf<File>()
+        val importer = GameBundleImporter(
+            home = home,
+            library = GameLibraryImporter(libraryFile, File(temp.root, "game/link-failed"), io = Dispatchers.Unconfined),
+            contract = 1,
+            io = Dispatchers.Unconfined,
+            freeBytes = { freeAsked += it; Long.MAX_VALUE },
+        )
+
+        val imported = importer.import(source(bundle()), shared) { }.getOrThrow()
+
+        assertFalse(imported.gameFilesKept)
+        assertTrue(imported.hdPack)
+        assertBundleIn(shared)
+        assertFalse(extracted.exists())
+        assertTrue(libraryFile.readBytes().contentEquals(library))
+        assertEquals(listOf(shared), freeAsked)
+        assertTrue(sharedMarker.isFile)
+        assertFalse(sharedStaging.exists())
+        assertFalse(File(home, GameBundleImporter.SHARED_NOTE).exists())
+    }
+
+    @Test
+    fun `a bundle whose files the shared folder has brings in only its library`() = runTest {
+        importer().import(source(bundle()), shared) { }.getOrThrow()
+        val dol = File(shared, "extracted/sys/main.dol")
+        dol.setLastModified(1_000_000L)
+        libraryFile.delete()
+
+        // The same files zipped another way: the same bundle.
+        val imported = importer().import(source(bundle(stored = true)), shared) { }.getOrThrow()
+
+        assertTrue(imported.gameFilesKept)
+        assertFalse(imported.hdPack)
+        assertEquals(1_000_000L, dol.lastModified())
+        assertTrue(libraryFile.readBytes().contentEquals(library))
+        assertBundleIn(shared)
+    }
+
+    @Test
+    fun `files copied in without the marker are checked and kept where they match`() = runTest {
+        (gameFiles + hdFiles).forEach { (path, bytes) -> File(shared, path).apply { parentFile?.mkdirs() }.writeBytes(bytes) }
+        val dol = File(shared, "extracted/sys/main.dol")
+        dol.setLastModified(1_000_000L)
+
+        val imported = importer().import(source(bundle()), shared) { }.getOrThrow()
+
+        assertTrue(imported.gameFilesKept)
+        assertEquals(1_000_000L, dol.lastModified())
+        assertTrue(sharedMarker.isFile)
+    }
+
+    @Test
+    fun `game files of another bundle in the shared folder are replaced`() = runTest {
+        importer().import(source(bundle()), shared) { }.getOrThrow()
+        // Same names and sizes, another byte: only the checksum tells.
+        val other = gameFiles + ("extracted/sys/boot.bin" to "SB4P01".toByteArray())
+        val zip = zip(linkedMapOf("manifest.json" to manifest(), LIB_PATH to library) + other + hdFiles, name = "other.zip")
+        val dol = File(shared, "extracted/sys/boot.bin")
+        sharedMarker.delete()
+
+        val imported = importer().import(source(zip), shared) { }.getOrThrow()
+
+        assertFalse(imported.gameFilesKept)
+        assertEquals("SB4P01", dol.readText())
+    }
+
+    @Test
+    fun `a marker of another game is not taken at its word`() {
+        val gameEntries = listOf(BundleZipEntry("extracted/a", 0, 1L, 1L, 1L, 0L), BundleZipEntry("extracted/b/", 0, 0L, 0L, 0L, 0L))
+        val again = listOf(BundleZipEntry("x/a", 8, 1L, 9L, 1L, 99L))
+        assertEquals(GameBundleImporter.fingerprint(gameEntries, "extracted/"), GameBundleImporter.fingerprint(again, "x/"))
+        val changed = listOf(BundleZipEntry("x/a", 8, 2L, 9L, 1L, 99L))
+        assertFalse(GameBundleImporter.fingerprint(gameEntries, "extracted/") == GameBundleImporter.fingerprint(changed, "x/"))
+        assertEquals(null, GameBundleImporter.readMarker(File(temp.root, "none.json")))
+        File(temp.root, "bad.json").writeText("{")
+        assertEquals(null, GameBundleImporter.readMarker(File(temp.root, "bad.json")))
+    }
+
+    @Test
+    fun `an import into a shared folder the app was closed during is finished at start`() = runTest {
+        File(home, GameBundleImporter.SHARED_NOTE).apply { parentFile?.mkdirs() }.writeText(shared.absolutePath)
+        File(sharedStaging, "${GameBundleImporter.STAGED_GAME_FILES}/sys").mkdirs()
+        File(sharedStaging, "${GameBundleImporter.STAGED_GAME_FILES}/sys/main.dol").writeText("new")
+        File(sharedStaging, GameBundleImporter.READY_MARKER).writeText("")
+
+        val result = importer().recover { }
+
+        assertEquals(BundleRecovery.Finished, result.getOrThrow())
+        assertEquals("new", File(shared, "extracted/sys/main.dol").readText())
+        assertFalse(sharedStaging.exists())
+        assertFalse(File(home, GameBundleImporter.SHARED_NOTE).exists())
+    }
+
+    @Test
+    fun `another app's import into the shared folder is left alone`() = runTest {
+        val theirs = File(shared, "${GameBundleImporter.STAGING_DIR}-other.app")
+        File(theirs, "extracted").mkdirs()
+        File(home, GameBundleImporter.SHARED_NOTE).apply { parentFile?.mkdirs() }.writeText(shared.absolutePath)
+
+        importer().recover { }.getOrThrow()
+        importer().import(source(bundle()), shared) { }.getOrThrow()
+
+        assertTrue(File(theirs, "extracted").isDirectory)
+    }
+
     @Test
     fun `a Zip64 directory is read`() {
         val count = 65_600

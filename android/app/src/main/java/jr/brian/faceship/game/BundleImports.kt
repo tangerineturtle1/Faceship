@@ -41,11 +41,12 @@ class BundleImports(
     /** A file copied in, known by its name, size and time, so that a new copy is a new one. */
     private data class Drop(val file: File, val bytes: Long, val modified: Long)
 
+    /** The game files and HD pack go to [shared], a folder of the player's own, where it is given. */
     @Synchronized
-    fun start() {
+    fun start(shared: File? = null) {
         if (job?.isActive == true) return
         say(PICKING)
-        job = scope.launch { run() }
+        job = scope.launch { run(shared) }
     }
 
     /** Ignored once the files are being put in place, or what is left over is cleared: how it ends is settled. */
@@ -64,12 +65,12 @@ class BundleImports(
         ended = last
     }
 
-    private suspend fun run() {
+    private suspend fun run(shared: File?) {
         val end = try {
             val drop = findDrop()
             val source = if (drop == null) pick() else BundleSource { FileInputStream(drop.file).channel }
             currentCoroutineContext().ensureActive()
-            if (source == null) IDLE else import(source, drop)
+            if (source == null) IDLE else import(source, drop, shared)
         } catch (e: CancellationException) {
             say(STOPPED, last = true)
             throw e
@@ -82,10 +83,10 @@ class BundleImports(
         say(end, last = true)
     }
 
-    private suspend fun import(source: BundleSource, drop: Drop?): String {
+    private suspend fun import(source: BundleSource, drop: Drop?, shared: File?): String {
         say(running(BundleProgress(BundlePhase.Checking)))
         val alone = isLibrary(source)
-        val result = if (alone) importLibrary(source) else bundles.import(source) { say(running(it)) }.map { it.hdPack }
+        val result = if (alone) importLibrary(source) else bundles.import(source, shared) { say(running(it)) }.map { it.hdPack to it.gameFilesKept }
         val problem = result.exceptionOrNull()
         if (problem != null) {
             if (problem is CancellationException) throw problem
@@ -93,7 +94,12 @@ class BundleImports(
             return failed((problem as? BundleImportException)?.problem ?: BundleProblem.CantRead, problem)
         }
         drop?.file?.delete()
-        return if (alone) DONE_PROGRAM else DONE + if (result.getOrDefault(false)) "1" else "0"
+        val (hdPack, gameFilesKept) = result.getOrDefault(false to false)
+        // Only the library is new where the shared folder had the rest: said as a library by itself.
+        return when {
+            alone || (gameFilesKept && !hdPack) -> DONE_PROGRAM
+            else -> DONE + if (hdPack) "1" else "0"
+        }
     }
 
     private fun failed(problem: BundleProblem, cause: Throwable): String {
@@ -101,7 +107,7 @@ class BundleImports(
         return "failed:" + problem.told()
     }
 
-    private suspend fun importLibrary(source: BundleSource): Result<Boolean> {
+    private suspend fun importLibrary(source: BundleSource): Result<Pair<Boolean, Boolean>> {
         val bytes = source.open().use { it.size() }
         val stream = object : LibrarySource {
             override val sizeBytes: Long = bytes
@@ -111,7 +117,7 @@ class BundleImports(
         val result = library.import(stream, onFinishing = { say(running(BundleProgress(BundlePhase.Finishing, bytes = bytes, totalBytes = bytes))) }) {
             say(running(BundleProgress(BundlePhase.Unpacking, bytes = it.copiedBytes, totalBytes = bytes)))
         }
-        return result.fold({ Result.success(false) }) { error ->
+        return result.fold({ Result.success(false to false) }) { error ->
             val problem = when (val why = (error as? LibraryImportException)?.problem) {
                 is ImportProblem.Unusable -> BundleProblem.LibraryUnusable(why.reason)
                 ImportProblem.CantRead -> BundleProblem.CantRead

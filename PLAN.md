@@ -6111,6 +6111,19 @@ compiled and tested on Windows and Linux, the launcher's phone screens and its S
   text, and the launcher's side is tested against a stand-in. The game runs in a process of its own
   (`:game`), as before: it ends with its activity and the launcher asks Android how
   (`ApplicationExitInfo`).
+- **The game files where they are** (Game Files, Game Folder): in place of the app's own folder, the
+  game files and HD pack may be read from a folder of the player's own (its `extracted` and `hd/pack`,
+  as in a bundle), so that more than one copy of the app shares one copy of the game. The game reads
+  them by path, so this takes Android's "All files access" (`MANAGE_EXTERNAL_STORAGE`), asked for
+  only when the player chooses such a folder and after the launcher has said why; a tree from the
+  system's folder picker is turned into its path (`host/SharedFolder.kt`). The choice is
+  `launcher.game_folder` in each app's settings; the launcher passes it with `play` and `import`, and
+  `GameActivity` makes it `--disc` and `SB4_HD_PACK`. The saves, settings, driver and program stay
+  in each app (a library can only be loaded from the app's own storage). An import into the folder
+  is staged in a folder of that app's own beside it, so that two apps' imports are not each other's
+  to clear, and leaves `faceship-bundle.json`, which says by their checksums which bundle's files are
+  there: a bundle whose files are already there (said so, or checked file by file where they were
+  copied in another way) brings in only its library. Nothing the game writes goes there.
 - **The phone's layout** (`sb4_look::ui::phone`, `compact`): on a small screen a page takes the whole
   of it in place of the menu, with an arrow back; rows are as tall as a finger; what is dragged
   scrolls, on past where it was let go; holding a finger on something is the right click; no hover,

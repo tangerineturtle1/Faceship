@@ -508,6 +508,9 @@ pub fn run(mut options: Options) -> Result<(), String> {
         sb4_input::steam::keep_note_in(folder, false);
     }
     let mut state = State::in_app(settings_path, options.host.clone());
+    if let Some(host) = state.host.as_ref().filter(|host| host.shared().is_some()) {
+        crate::extract::mend(&host.game_folder());
+    }
     if options.screenshot.is_none()
         && let Ok(checkout) = &state.updates.checkout
     {

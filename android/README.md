@@ -97,6 +97,24 @@ once it is in:
 adb push faceship-game-SB4E01-c2.zip /sdcard/Android/data/io.github.tangerineturtle1.faceship/files/import/
 ```
 
+To have more than one copy of the app (or a test build beside the release) read one copy of the
+game, choose **Game Files, Game Folder, Choose a folder...** and a folder of your own, for example
+`FaceShip` on the device's storage. Android first asks you to allow the app **All files access**,
+which it needs to read the game where it is; it reads only the game files and the HD pack there.
+Import Game Bundle then puts the game files (`extracted/`) and the HD pack (`hd/pack/`) in that
+folder, and the game's program in the app. Point each other copy of the app at the same folder and
+import the same zip in it: it finds the files already there and takes only the program. Saves and
+settings stay in each app. The folder can also be filled over the cable, with what the zip holds
+under `extracted/` and `hd/pack/`:
+
+```
+adb push extracted /sdcard/FaceShip/
+adb push hd /sdcard/FaceShip/
+```
+
+**Game Folder, The app's own folder** goes back to the app's folder. Without a folder of your own
+the app never asks for All files access.
+
 It is your copy of the game: keep it on your own devices.
 
 The app can also extract a disc image on the device itself (ISO, WBFS, WIA, RVZ). That gives it

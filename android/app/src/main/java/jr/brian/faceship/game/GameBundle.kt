@@ -117,8 +117,17 @@ data class BundleProgress(
     val totalBytes: Long = 0,
 )
 
-/** What a finished import put in place. */
-data class BundleImported(val gameId: String, val files: Int, val bytes: Long, val hdPack: Boolean)
+/**
+ * What a finished import put in place: [hdPack] when it brought a new HD pack. [gameFilesKept]
+ * when the shared folder already had its game files, so only the library came in.
+ */
+data class BundleImported(
+    val gameId: String,
+    val files: Int,
+    val bytes: Long,
+    val hdPack: Boolean,
+    val gameFilesKept: Boolean = false,
+)
 
 /** What [GameBundleImporter.recover] found from an import the app was closed during. */
 enum class BundleRecovery {

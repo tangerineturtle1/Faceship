@@ -6,11 +6,14 @@ import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.storage.StorageManager
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Log
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -52,6 +55,8 @@ object LauncherHost {
     private const val TEXT_TYPE = "text/plain"
     private const val SHARED_DIR = "shared"
     private const val YES = "1"
+    private const val NO_ACCESS = "no_access"
+    private const val NOT_LOCAL = "not_local"
 
     private val main = Handler(Looper.getMainLooper())
     private var shown = WeakReference<HomeActivity>(null)
@@ -60,7 +65,9 @@ object LauncherHost {
 
     private val game by lazy { GameProcess(context) }
     private val library by lazy { GameLibraryImporter(GameLibrary.file(context), GameLibrary.linkFailureMarker(context)) }
-    private val bundles by lazy { GameBundleImporter(appFolder(context), library, ::allocatableBytes) }
+    private val bundles by lazy {
+        GameBundleImporter(appFolder(context), library, ::allocatableBytes, sharedStagingName = GameBundleImporter.STAGING_DIR + "-" + context.packageName)
+    }
     private val imports by lazy {
         BundleImports(File(appFolder(context), BundleImports.DROP_DIR), bundles, library, scope, { what, e -> Log.w(TAG, what, e) }) {
             pickDocument(localOnly = true)?.let { uri -> BundleSource { seekable(uri).channel } }
@@ -94,11 +101,12 @@ object LauncherHost {
         "save" -> save(File(args[0]), args[1])
         "share" -> share(File(args[0]))
         "recover" -> recover()
-        "import" -> imports.start().said()
+        "import" -> imports.start(sharedFolder(args.firstOrNull())).said()
+        "game_folder" -> pickGameFolder()
         "import_state" -> imports.state()
         "import_stop" -> imports.stop().said()
         "program" -> program()
-        "play" -> play(args[0] == YES, args.drop(1))
+        "play" -> play(args[0] == YES, args[1], args.drop(2))
         "show_game" -> onScreen { it.startActivity(it.gameIntent().addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
         "playing" -> if (game.playing()) YES else ""
         "ended" -> game.ended(args[0].toLong())
@@ -289,6 +297,25 @@ object LauncherHost {
         return onScreen { it.startActivity(Intent.createChooser(send, null)) }
     }
 
+    /** The launcher's word for the app's own folder is nothing. */
+    private fun sharedFolder(said: String?): File? = said?.takeIf { it.isNotEmpty() }?.let(::File)
+
+    /**
+     * A folder of the player's own to read the game from: "All files access" first, which Android
+     * gives only on its own settings page, then the system's folder picker. `folder:<path>`,
+     * `no_access`, `not_local`, or nothing where the player backed out.
+     */
+    private fun pickGameFolder(): String {
+        if (!Environment.isExternalStorageManager()) {
+            askFor(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", context.packageName, null)))
+            if (!Environment.isExternalStorageManager()) return NO_ACCESS
+        }
+        val tree = askFor(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)) ?: return ""
+        val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull()
+        val path = SharedFolder.path(tree.authority, id) ?: return NOT_LOCAL
+        return "folder:$path"
+    }
+
     /** At each start: an import the app was closed during is finished, or what it left is removed. */
     private fun recover(): String {
         // (So that a computer has a folder to copy a zip into once the app was started.)
@@ -304,12 +331,14 @@ object LauncherHost {
         is GameLibraryStatus.Unusable -> "unusable:" + status.reason.name
     }
 
-    private fun play(systemDriver: Boolean, args: List<String>): String {
+    private fun play(systemDriver: Boolean, shared: String, args: List<String>): String {
         game.makeWay()
         game.started()
         return try {
             onScreen { activity ->
-                val intent = activity.gameIntent().putExtra(GameActivity.EXTRA_RUN_ARGS, args.toTypedArray())
+                val intent = activity.gameIntent()
+                    .putExtra(GameActivity.EXTRA_RUN_ARGS, args.toTypedArray())
+                    .putExtra(GameActivity.EXTRA_GAME_FOLDER, shared)
                 if (systemDriver) intent.putExtra(GameActivity.EXTRA_DRIVER, GameActivity.SYSTEM_DRIVER)
                 activity.startActivity(intent)
             }

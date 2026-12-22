@@ -1,13 +1,15 @@
 //! The Game Files screen of a launcher that is an app's (Android), and what it asks the app for:
 //! importing a game bundle, extracting the player's disc image, a graphics driver of their own, the
-//! licences. There are no folders to choose there: everything has its place in the app's own.
+//! licences. Everything has its place in the app's own folder, but for the game files and HD texture
+//! pack, which may be read from a folder of the player's own instead ([`crate::app_folder`]).
 //!
 //! The app's answers take as long as the player does, so they are waited for on threads; what
 //! arrives is taken in by [`State::tick_app`], each frame and on any screen.
 
 use crate::extract::{Dest, Image, Job};
 use crate::gamefiles::Check;
-use crate::host::{Host, Import, Pick, Picked, Program};
+use crate::app_folder::folder_list;
+use crate::host::{FolderPick, Host, Import, Pick, Picked, Program};
 use crate::state::{PROGRAM_NEEDED, Screen, State, version_words};
 use crate::ui::widgets::{self, MenuItem};
 use crate::ui::{Cx, NavInput, Sfx, color};
@@ -18,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// What came of asking the player for a file.
-enum Answer {
+pub(crate) enum Answer {
     /// They backed out.
     Nothing,
     /// A disc image of the game, and whether it needs its key file.
@@ -27,6 +29,8 @@ enum Answer {
     Mod(PathBuf),
     /// A graphics driver is installed, and what it is called.
     Driver(String),
+    /// A folder of their own to read the game from, or why there is none.
+    Folder(FolderPick),
     /// It is no such file, or could not be read: the message's title and lines.
     Refused(&'static str, String),
 }
@@ -52,12 +56,14 @@ pub struct AppFiles {
     /// The name of the player's own graphics driver, and when it was last looked for.
     driver: Option<String>,
     driver_read: f64,
+    /// What a folder of the player's own means is being said, and the button the keys are on.
+    pub(crate) folder_question: Option<usize>,
 }
 
 impl AppFiles {
     /// The menu must not move: a file is being picked, or a question is up.
     pub fn busy(&self) -> bool {
-        self.waiting.is_some() || self.locked.is_some() || self.failed.is_some()
+        self.waiting.is_some() || self.locked.is_some() || self.failed.is_some() || self.folder_question.is_some()
     }
 
     /// Whether a file is being picked, or read once it is.
@@ -151,6 +157,7 @@ fn driver_list() -> Id {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Line {
     Bundle,
+    Folder,
     Disc,
     Reload,
     ImportSave,
@@ -160,11 +167,11 @@ enum Line {
     Back,
 }
 
-const LINES: [Line; 8] = [Line::Bundle, Line::Disc, Line::Reload, Line::ImportSave, Line::SaveOptions, Line::Driver, Line::Licences, Line::Back];
+const LINES: [Line; 9] = [Line::Bundle, Line::Folder, Line::Disc, Line::Reload, Line::ImportSave, Line::SaveOptions, Line::Driver, Line::Licences, Line::Back];
 
 impl State {
     /// Why no file of the game can be changed now, if so.
-    fn files_held(&self) -> Option<&'static str> {
+    pub(crate) fn files_held(&self) -> Option<&'static str> {
         if self.app.importing() {
             Some("A game bundle is being imported.")
         } else if self.extraction.is_some() {
@@ -177,7 +184,7 @@ impl State {
     }
 
     /// Asks the player for a file on a thread, which also reads what it takes to say what it is.
-    fn ask_app(&mut self, ask: impl FnOnce() -> Answer + Send + 'static) {
+    pub(crate) fn ask_app(&mut self, ask: impl FnOnce() -> Answer + Send + 'static) {
         if self.app.waiting.is_some() {
             return;
         }
@@ -303,6 +310,7 @@ impl State {
                     self.app.driver_read = f64::NEG_INFINITY;
                     self.show_toast(format!("The game draws with {name} from its next start."), now);
                 }
+                Answer::Folder(pick) => self.folder_picked(pick, now),
                 Answer::Refused(title, why) => self.show_modal(title, vec![why]),
             }
         }
@@ -326,6 +334,12 @@ impl State {
                 1 if own => self.settings.launcher.system_driver = false,
                 _ => self.pick_driver(&host),
             }
+        }
+        if let Some((id, index)) = self.popup_result
+            && id == folder_list()
+        {
+            self.popup_result = None;
+            self.folder_list_picked(index, now);
         }
     }
 
@@ -380,6 +394,8 @@ impl State {
             {
                 self.pick_key(&host, image);
             }
+        } else if self.app.folder_question.is_some() {
+            self.draw_folder_question(ctx, cx, below, &host);
         } else if let Some((lines, _, focus)) = &mut self.app.failed {
             let answer = question(ctx, cx, below, "app_failed", "The game stopped", lines, ["Send the Report", "Close"], focus);
             if let Some(yes) = answer
@@ -424,6 +440,7 @@ impl State {
             .map(|line| match line {
                 Line::Bundle if self.app.importing() => MenuItem::new("Stop Importing").enabled(stoppable),
                 Line::Bundle => MenuItem::new("Import Game Bundle").enabled(self.extraction.is_none()),
+                Line::Folder => MenuItem::new("Game Folder").enabled(self.extraction.is_none() && !self.app.importing()),
                 Line::Disc => MenuItem::new("Extract Disc Image").enabled(self.extraction.is_none() && !self.app.importing()),
                 Line::Reload => MenuItem::new("Reload Look").enabled(can_reload),
                 Line::ImportSave => MenuItem::new("Import Save"),
@@ -436,6 +453,7 @@ impl State {
         let picked = self.screen_menu(ui, cx, l, "app_files_menu", &items, nav);
         match picked.map(|i| LINES[i]) {
             Some(Line::Bundle) => self.import_or_stop(&host, now),
+            Some(Line::Folder) => self.open_folder_list(now),
             Some(Line::Disc) => self.pick_disc(&host, now),
             Some(Line::Reload) => self.want_reload_look = true,
             Some(Line::ImportSave) => self.open_import_list(now),
@@ -514,6 +532,9 @@ impl State {
                 rows.note(ui, cx, &format!("  {note}"), color::FAINT);
             }
             rows.note(ui, cx, &format!("The app's folder: {}", host.home().display()), color::FAINT);
+            if let Some(shared) = host.shared() {
+                rows.note(ui, cx, &format!("Game files and HD textures from: {}", shared.display()), color::FAINT);
+            }
         });
     }
 }
