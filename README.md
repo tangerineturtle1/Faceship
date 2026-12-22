@@ -62,7 +62,12 @@ a reading of the whole code turned up.
   own shakes and tilts and its vibration (off until switched on; written to the remote's known
   protocol and tested against a simulated remote, and played with by players on Windows). While the game
   waits in a menu, the mouse's left button is A and its right one B.
-- **In the game.** A settings menu (F2, a gamepad's View, or both sticks held in) with every option, a real pause, fast-forward, text speed,
+- **Joy-Cons over Bluetooth** (Windows). Switch 1 and Switch 2 Joy-Cons and Pro Controllers are
+  paired by the game: turn on *Pair Joy-Con (Switch 1)* or *Connect Joy-Con 2* under Settings >
+  Controls, press a controller's Sync button, and from then on any of its buttons connects it.
+  Two Joy-Cons play as the Wii Remote and Nunchuk; the *Dominant hand* setting picks the one that
+  points by turning it.
+- **In the game.** A settings menu (F2, a gamepad's View or a Nintendo pad's Home, or both sticks held in) with every option, a real pause, fast-forward, text speed,
   saves kept with backups, and crash reports that are kept. An optional Discord status shows the level,
   stars and lives you have (Game page; off with one switch; see PLAN.md for what it needs); it and
   the button prompts follow the game's language, in all seven of them.

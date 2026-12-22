@@ -2524,6 +2524,8 @@ dependencies = [
  "objc2 0.5.3",
  "sb4-sdl",
  "sb4-settings",
+ "windows 0.62.2",
+ "windows-future",
  "windows-sys 0.61.2",
 ]
 

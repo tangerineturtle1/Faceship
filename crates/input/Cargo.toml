@@ -14,6 +14,7 @@ sb4-sdl = { path = "../sdl" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
+    "Win32_Devices_Bluetooth",
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
     # A Wii Remote is found in the system's list of input devices, and read and sent to through a
@@ -22,6 +23,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_UI_Input",
     "Win32_UI_Input_XboxController",
     # Steam's desktop controls held back while the game is in front (`injected.rs`): Steam found
@@ -30,6 +32,23 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_UI_Shell",
 ] }
+# Switch controllers over Bluetooth (`joycon/`): WinRT's Bluetooth LE, GATT and pairing.
+windows = { version = "0.62", features = [
+    "Devices",
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage",
+    "Storage_Streams",
+    "Win32",
+    "Win32_System",
+    "Win32_System_WinRT",
+] }
+# The `windows` crate's asynchronous operations (IAsyncOperation, its status).
+windows-future = "0.3"
 # Gamepads XInput does not serve (see `other.rs`), read as the launcher reads its gamepads.
 gilrs = "0.11"
 
