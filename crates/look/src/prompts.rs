@@ -291,13 +291,17 @@ pub fn second_symbol(wii: Wii, second: Prompts) -> Option<Symbol> {
 }
 
 /// What a menu of the PC port's shows for choosing (`accept`) or going back. Those are fixed,
-/// not bindings, as the port's menus read them: A or Cross and B or Circle, Enter and Esc, and
-/// on a headset's controllers the right hand's lower and upper button (or its menu button).
+/// not bindings, as the port's menus read them: A or Cross and B or Circle (on a Nintendo pad A
+/// on the right and B at the bottom, as on the console), Enter and Esc, and on a headset's
+/// controllers the right hand's lower and upper button (or its menu button).
 pub fn menu_symbol(accept: bool, prompts: Prompts) -> Option<Symbol> {
     Some(match prompts {
         Prompts::Wii => return None,
         Prompts::KeyboardMouse => Symbol::Input(InputBind::Key(if accept { Key::Enter } else { Key::Escape })),
-        Prompts::Gamepad(kind) => Symbol::Pad(kind, GamepadBind::Button(if accept { PadButton::South } else { PadButton::East })),
+        Prompts::Gamepad(kind) => {
+            let (choose, back) = if kind == PadKind::Switch { (PadButton::East, PadButton::South) } else { (PadButton::South, PadButton::East) };
+            Symbol::Pad(kind, GamepadBind::Button(if accept { choose } else { back }))
+        }
         Prompts::Vr(kind) => Symbol::Vr(kind, kind.menu(accept)),
     })
 }
@@ -1984,6 +1988,10 @@ mod tests {
         assert_eq!(menu_symbol(false, wand), Some(Symbol::Vr(VrPad::Wand, VrInput::Menu(Hand::Right))));
         // The port's own menus: fixed buttons, by kind.
         assert_eq!(menu_symbol(true, Prompts::Gamepad(PadKind::PlayStation)), Some(Symbol::Pad(PadKind::PlayStation, south)));
+        // On a Nintendo pad A, on the right, chooses and B, at the bottom, goes back.
+        let east = GamepadBind::Button(PadButton::East);
+        assert_eq!(menu_symbol(true, Prompts::Gamepad(PadKind::Switch)), Some(Symbol::Pad(PadKind::Switch, east)));
+        assert_eq!(menu_symbol(false, Prompts::Gamepad(PadKind::Switch)), Some(Symbol::Pad(PadKind::Switch, south)));
         assert_eq!(menu_symbol(false, Prompts::KeyboardMouse), Some(Symbol::Input(InputBind::Key(Key::Escape))));
         assert_eq!(menu_symbol(true, Prompts::Wii), None);
     }

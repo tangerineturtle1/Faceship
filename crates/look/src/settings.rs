@@ -17,7 +17,7 @@ use crate::ui::{Cx, NavInput, Sfx, by_finger, color, compact, fade, phone};
 use egui::{self, Align2, Color32, Id, Rect, Ui, pos2, vec2};
 use crate::prompts::Wii;
 use sb4_settings::{
-    Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, FramerateCap, GamepadBind, HDR_BLACK_LEVEL, HDR_GLOW,
+    Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, DominantHand, FramerateCap, GamepadBind, HDR_BLACK_LEVEL, HDR_GLOW,
     HDR_HIGHLIGHTS, HDR_MIDPOINT, HDR_PAPER_WHITE, HDR_PEAK, HDR_SATURATION, HdrSignal, HudPlacement, InputBind, InputSettings, InternalResolution, MSAA_LEVELS,
     NATIVE_ASPECT, PadKind, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, SensorBar, Settings, Slot, TouchControls,
     TextureFilter, UpscaleQuality, Upscaler, Vsync, WindowMode, FrameGeneration, Speakers,
@@ -2289,6 +2289,8 @@ impl Pages<'_> {
                 "Point by turning the gamepad",
                 "Shake the gamepad to spin",
                 "Point with the touchpad",
+                "Pair Joy-Con (Switch 1)",
+                "Connect Joy-Con 2",
             ],
         );
 
@@ -2354,6 +2356,11 @@ impl Pages<'_> {
 
         rows.space(8.0);
         self.motion_rows(ui, cx, rows);
+        // (A phone's system does not let an app pair Bluetooth controllers.)
+        if !phone() {
+            rows.space(8.0);
+            self.joycon_rows(ui, cx, rows);
+        }
 
         rows.space(8.0);
         self.binding_rows(ui, cx, rows, host);
@@ -2563,6 +2570,27 @@ impl Pages<'_> {
             },
             color::DIM,
         );
+    }
+
+    /// The Controls page's Joy-Con section: pairing Switch 1 and connecting Switch 2 controllers
+    /// over Bluetooth, and the hand that holds the Wii Remote.
+    fn joycon_rows(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
+        rows.heading(ui, cx, "Joy-Con");
+        let input = &mut self.settings.input;
+        page::switch_row(ui, cx, rows, "Pair Joy-Con (Switch 1)", "joycon_pairing", &mut input.joycon_pairing);
+        page::switch_row(ui, cx, rows, "Connect Joy-Con 2", "joycon2", &mut input.joycon2);
+        let hands = DominantHand::ALL;
+        let labels: Vec<&str> = hands.iter().map(|h| h.label()).collect();
+        let current = hands.iter().position(|h| *h == input.dominant_hand);
+        if let Some(i) = page::choice_row(ui, cx, rows, "Dominant hand", "dominant_hand", &labels, current, true) {
+            input.dominant_hand = hands[i];
+        }
+        let note = if cfg!(windows) {
+            "With these on, the game looks for Joy-Cons and Pro Controllers over Bluetooth: press a controller's Sync button to pair it, and from then on any of its buttons connects it. Pairing a Switch 1 controller happens while this menu is open, or while no controller is connected. Two Joy-Cons play as one controller; the one in your dominant hand points by turning it, as the Wii Remote did."
+        } else {
+            "Pairing Joy-Cons from the game is for Windows. Two Joy-Cons paired with the system play as one controller; the one in your dominant hand points by turning it, as the Wii Remote did."
+        };
+        rows.note(ui, cx, note, color::DIM);
     }
 
     /// The Controls page's table of bindings, and the buttons that put it back as it was.

@@ -6,6 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod device;
+mod joycon;
 pub mod kpad;
 pub mod motion;
 #[cfg(all(any(windows, target_os = "macos"), not(test)))]
@@ -121,8 +122,9 @@ pub struct Nav {
     pub accept: bool,
     pub back: bool,
     pub both_sticks: bool,
-    /// A gamepad's View (Select), while nothing is bound to it: opens and closes the settings
-    /// menu at once, where both sticks must be held.
+    /// A gamepad's View (Select), or a Nintendo pad's Home (Joy-Con, Pro Controller, Switch 1
+    /// or 2), while nothing is bound to it: opens and closes the settings menu at once, where
+    /// both sticks must be held.
     pub menu: bool,
 }
 
@@ -707,6 +709,29 @@ impl OnPicture {
     }
 }
 
+/// The buttons that choose, go back and (on a Nintendo pad) open the menu, of the gamepads
+/// read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct MenuButtons {
+    accept: bool,
+    back: bool,
+    home: bool,
+}
+
+impl MenuButtons {
+    fn of(pads: &[Connected]) -> MenuButtons {
+        let mut out = MenuButtons::default();
+        for c in pads {
+            let nintendo = c.kind == PadKind::Switch;
+            let (accept, back) = if nintendo { (PadButton::East, PadButton::South) } else { (PadButton::South, PadButton::East) };
+            out.accept |= c.pad.button(accept);
+            out.back |= c.pad.button(back);
+            out.home |= nintendo && c.pad.button(PadButton::Mode);
+        }
+        out
+    }
+}
+
 struct Host {
     settings: InputSettings,
     desk: Desk,
@@ -746,6 +771,10 @@ struct Host {
     /// Since when (in seconds from the start) the gamepad that was being played on has been
     /// gone with no other connected; `None` while one is there, and once the game was paused.
     pad_gone: Option<f64>,
+    /// The first player's gamepads' choose, back and Home buttons, as last read: on Nintendo
+    /// pads A (on the right) chooses and B (at the bottom) goes back, as on the console; on the
+    /// others the bottom button chooses and the right one goes back.
+    menu_buttons: MenuButtons,
     started: Instant,
     /// What the VR headset's controllers are doing, set by [`vr`].
     vr: Option<Remote>,
@@ -809,6 +838,7 @@ impl Host {
             cursor_seen: None,
             tracker: Tracker::default(),
             pad_gone: None,
+            menu_buttons: MenuButtons::default(),
             started: Instant::now(),
             vr: None,
             fingers: touch::Held::default(),
@@ -863,6 +893,7 @@ impl Host {
                 #[cfg(not(any(windows, target_os = "macos")))]
                 Others::None => {}
             }
+            joycon::read(&mut out, take);
             out
         }
         #[cfg(test)]
@@ -886,6 +917,9 @@ impl Host {
     /// leaves both players' motion as the game's last read had it.
     fn read_pad(&mut self, take: bool) -> Option<Pad> {
         let mut pads = self.read_pads(take);
+        // Switch 1 controllers are looked for while the menu is open, or while no controller is
+        // there (a real Wii Remote counts: it is on the same radio).
+        joycon::set_may_inquire(self.menu_open || (pads.is_empty() && self.real_used.is_none()));
         let motions = (self.motion, self.second.motion);
         self.second.pad = self.take_second_pad(&mut pads);
         if take {
@@ -922,6 +956,7 @@ impl Host {
                 }
             }
         }
+        self.menu_buttons = MenuButtons::of(&pads);
         pads.iter().map(|c| c.pad).reduce(|a, b| a.merge(&b))
     }
 
@@ -1386,6 +1421,7 @@ impl Host {
                     sdl.rumble(level, second);
                 }
             }
+            joycon::rumble(level, second);
             // A real remote's motor is on or off. The first player's runs while that remote is in
             // the player's hand: one left lying on the desk does not rattle there.
             if let Some(remotes) = self.remotes.as_ref() {
@@ -1417,10 +1453,11 @@ impl Host {
                 down: pad.button(PadButton::DPadDown),
                 left: pad.button(PadButton::DPadLeft),
                 right: pad.button(PadButton::DPadRight),
-                accept: pad.button(PadButton::South),
-                back: pad.button(PadButton::East),
+                accept: self.menu_buttons.accept,
+                back: self.menu_buttons.back,
                 both_sticks: pad.button(PadButton::LeftThumb) && pad.button(PadButton::RightThumb),
-                menu: pad.button(PadButton::Select) && !self.bound(GamepadBind::Button(PadButton::Select)),
+                menu: (pad.button(PadButton::Select) && !self.bound(GamepadBind::Button(PadButton::Select)))
+                    || (self.menu_buttons.home && !self.bound(GamepadBind::Button(PadButton::Mode))),
             });
         }
         // A real Wii Remote works the menus as it does the console's: its + Control Pad (and
@@ -1463,6 +1500,8 @@ impl Host {
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = self.pads.as_ref() {
             sdl.forget_motion();
         }
+        #[cfg(not(test))]
+        joycon::forget_motion();
         self.feel.forget();
         self.second.feel.forget();
         self.last_sample = None;
@@ -1607,6 +1646,7 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
 
 /// Uses these bindings and options from now on.
 pub fn configure(settings: InputSettings) {
+    joycon::configure(&settings);
     with_host(|h| {
         h.settings = settings;
         h.update_rumble();
@@ -2195,6 +2235,9 @@ fn picking_bindings(keyboard: &mut sb4_settings::Bindings<InputBind>) {
 /// Opens or closes the game's ears: while a menu of the PC port's is open the game reads nothing
 /// held, so working the menu never moves Mario.
 pub fn menu_open(open: bool) {
+    if open {
+        joycon::set_may_inquire(true);
+    }
     with_host(|h| {
         h.menu_open = open;
         h.update_rumble();
@@ -2420,6 +2463,38 @@ mod tests {
         Connected { pad, kind, name: "Test pad".into(), motion: None }
     }
 
+
+    #[test]
+    fn on_a_nintendo_pad_a_chooses_b_goes_back_and_home_opens_the_menu() {
+        let mut h = Host::new();
+        h.focused = true;
+        let mut pad = Pad::default();
+        // The right button: A on a Nintendo pad, B on an Xbox pad.
+        pad.set_button(PadButton::East, true);
+        h.test_pads = vec![plugged(PadKind::Switch, pad)];
+        let nav = h.nav();
+        assert!(nav.accept && !nav.back, "{nav:?}");
+        h.test_pads = vec![plugged(PadKind::Xbox, pad)];
+        let nav = h.nav();
+        assert!(!nav.accept && nav.back, "{nav:?}");
+        // The bottom button: B on a Nintendo pad.
+        let mut pad = Pad::default();
+        pad.set_button(PadButton::South, true);
+        h.test_pads = vec![plugged(PadKind::Switch, pad)];
+        let nav = h.nav();
+        assert!(!nav.accept && nav.back, "{nav:?}");
+        // Home: on a Nintendo pad, the menu; not on an Xbox pad's guide button, nor while
+        // bound to something of the game's.
+        let mut pad = Pad::default();
+        pad.set_button(PadButton::Mode, true);
+        h.test_pads = vec![plugged(PadKind::Switch, pad)];
+        assert!(h.nav().menu);
+        h.test_pads = vec![plugged(PadKind::Xbox, pad)];
+        assert!(!h.nav().menu);
+        h.settings.fast_forward_button = sb4_settings::Bound(Some(GamepadBind::Button(PadButton::Mode)));
+        h.test_pads = vec![plugged(PadKind::Switch, pad)];
+        assert!(!h.nav().menu);
+    }
     #[test]
     fn the_pointer_follows_whichever_of_mouse_and_stick_moved_last() {
         let mut h = Host::new();

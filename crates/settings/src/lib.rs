@@ -1659,6 +1659,30 @@ impl PointerSource {
     }
 }
 
+/// The player's dominant hand: the one that holds the Wii Remote. With two Joy-Cons played as one
+/// controller, the Joy-Con in this hand is the one whose turning moves the pointer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DominantHand {
+    Left,
+    /// Last, as serde wants it so: also what any word the file has here that is not known
+    /// reads as.
+    #[default]
+    #[serde(other)]
+    Right,
+}
+
+impl DominantHand {
+    pub const ALL: [Self; 2] = [Self::Right, Self::Left];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Right => "Right",
+            Self::Left => "Left",
+        }
+    }
+}
+
 /// What plays the second player, whose Co-Star Luma helps Mario: it points, holds things and
 /// enemies still with A, shoots Star Bits with B and spins with a shake.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1874,6 +1898,16 @@ pub struct InputSettings {
     /// remote's did (a Steam Controller of 2026, from its grips), instead of the PC's speakers,
     /// while that gamepad is played on.
     pub pad_speaker: bool,
+    /// Switch 1 controllers (Joy-Con, Pro Controller) are paired over Bluetooth by the game
+    /// (Windows): one whose Sync button is pressed while the game looks is paired, and from
+    /// then on any of its buttons connects it.
+    pub joycon_pairing: bool,
+    /// Switch 2 controllers (Joy-Con 2, Pro Controller 2) are found and connected over
+    /// Bluetooth LE by the game (Windows): Sync pairs one, then any of its buttons connects it.
+    pub joycon2: bool,
+    /// The hand that holds the Wii Remote: of two Joy-Cons played as one controller, the one in
+    /// this hand points by turning it.
+    pub dominant_hand: DominantHand,
     /// What plays the second player (the Co-Star Luma), if anything. (Before the bindings: in
     /// the file a plain value comes before the tables.)
     pub co_star: CoStar,
@@ -1931,6 +1965,9 @@ impl Default for InputSettings {
             rumble: true,
             rumble_strength: 1.0,
             pad_speaker: true,
+            joycon_pairing: false,
+            joycon2: false,
+            dominant_hand: DominantHand::Right,
             co_star: CoStar::Off,
             wii_remote: false,
             wii_remote_sensitivity: 1.0,
@@ -2984,6 +3021,19 @@ mod tests {
             let s = Settings::from_toml(&format!("[input]\nrumble_strength = {text}\n")).unwrap();
             assert_eq!(s.input.rumble_strength, strength, "{text}");
         }
+    }
+
+    #[test]
+    fn joy_cons_are_left_alone_and_held_right_handed_unless_the_file_says_otherwise() {
+        let s = Settings::from_toml("").unwrap();
+        assert_eq!((s.input.joycon_pairing, s.input.joycon2, s.input.dominant_hand), (false, false, DominantHand::Right));
+        let s = Settings::from_toml("[input]\njoycon_pairing = true\njoycon2 = true\ndominant_hand = \"left\"\n").unwrap();
+        assert_eq!((s.input.joycon_pairing, s.input.joycon2, s.input.dominant_hand), (true, true, DominantHand::Left));
+        // A hand the file names that is not known is the right.
+        let s = Settings::from_toml("[input]\ndominant_hand = \"both\"\n").unwrap();
+        assert_eq!(s.input.dominant_hand, DominantHand::Right);
+        let text = s.to_toml().unwrap();
+        assert!(text.contains("dominant_hand = \"right\""), "{text}");
     }
 
     #[test]

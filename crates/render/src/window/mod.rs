@@ -386,8 +386,8 @@ impl EyePreview {
     }
 }
 
-/// The settings menu inside the game (see [`crate::settings_menu`]), opened with F2 or by
-/// holding both sticks pressed: what changes is in effect at once where the running game can
+/// The settings menu inside the game (see [`crate::settings_menu`]), opened with F2, a gamepad's
+/// View or a Nintendo pad's Home, or by holding both sticks pressed: what changes is in effect at once where the running game can
 /// change it, and saved to the settings file (the rest is for the next start, and the menu
 /// says so).
 struct Menu {

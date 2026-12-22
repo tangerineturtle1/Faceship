@@ -1654,9 +1654,9 @@ mod tests {
     /// The Controls page's row of the first binding: after the prompt style, vibration, its
     /// strength and the Wii Remote's speaker on the pad, the real Wii Remote's switch, its sensor bar and its pointer speed, the second
     /// player, the pointer's source, and the pointer speed, two dead zones, the inverted pointer
-    /// and the trigger threshold, and pointing by turning, its speed, the touchpad, the shake and
-    /// the tilt.
-    const FIRST_BINDING: usize = 19;
+    /// and the trigger threshold, pointing by turning, its speed, the touchpad, the shake and
+    /// the tilt, and the Joy-Cons' pairing, Joy-Con 2 and the dominant hand.
+    const FIRST_BINDING: usize = 22;
 
     #[test]
     fn a_binding_is_taken_from_the_keyboard_and_from_the_gamepad() {

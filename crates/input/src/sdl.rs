@@ -87,10 +87,16 @@ mod kind {
 const GUID_XINPUT: (usize, u8) = (14, b'x');
 
 /// `SDL_SensorType`s, each sense's in the order they are looked for: a pad's own, else (two
-/// Joy-Cons joined into one pad) the right Joy-Con's, the one held as the remote was, else the
-/// left's.
+/// Joy-Cons joined into one pad) the Joy-Con in the player's dominant hand, the one held as the
+/// remote was (`GYROS[1]` right, `GYROS[2]` left), else the other one.
 const GYROS: [c_int; 3] = [2, 6, 4];
 const ACCELS: [c_int; 3] = [1, 5, 3];
+
+/// The first of `kinds` the pad has, the dominant hand's Joy-Con before the other one's.
+fn pick(has: &[c_int], kinds: [c_int; 3], left_handed: bool) -> Option<c_int> {
+    let order = if left_handed { [kinds[0], kinds[2], kinds[1]] } else { kinds };
+    order.into_iter().find(|kind| has.contains(kind))
+}
 /// `SDL_STANDARD_GRAVITY`: the accelerometer reports metres per second squared.
 const GRAVITY: f32 = 9.80665;
 
@@ -865,9 +871,10 @@ struct Open {
     /// A Wii Remote, which some systems show as a gamepad too: left out of what is read while
     /// remotes are read in their own reports (`crate::wiimote`), so that none counts twice.
     remote: bool,
-    /// The sensors read, if it has them.
-    gyro: Option<c_int>,
-    accel: Option<c_int>,
+    /// The sensors it has and that were turned on (two Joy-Cons joined into one pad have one
+    /// of each in each Joy-Con: which is read follows the player's dominant hand).
+    gyros: Vec<c_int>,
+    accels: Vec<c_int>,
     /// The touchpad whose finger points, if it has one: the first, but on a pad of Valve's with
     /// two (a Steam Controller's) the right one, under the thumb that points.
     touchpad: Option<c_int>,
@@ -1059,11 +1066,14 @@ impl Reader {
                 kind::SWITCH_PRO..=kind::SWITCH_JOYCON_PAIR => PadKind::Switch,
                 _ => PadKind::detect(Some(unsafe { (api.get_gamepad_vendor)(pad) }), &name),
             };
-            let sensor = |kinds: [c_int; 3]| {
-                let found = kinds.into_iter().find(|&which| unsafe { (api.gamepad_has_sensor)(pad, which) });
-                found.filter(|&which| !xinputs && unsafe { (api.set_gamepad_sensor_enabled)(pad, which, true) })
+            let sensors = |kinds: [c_int; 3]| -> Vec<c_int> {
+                kinds
+                    .into_iter()
+                    .filter(|&which| !xinputs && unsafe { (api.gamepad_has_sensor)(pad, which) })
+                    .filter(|&which| unsafe { (api.set_gamepad_sensor_enabled)(pad, which, true) })
+                    .collect()
             };
-            let (gyro, accel) = (sensor(GYROS), sensor(ACCELS));
+            let (gyros, accels) = (sensors(GYROS), sensors(ACCELS));
             let haptics = if xinputs { None } else { open_haptics(api, pad, vendor, product) };
             let path = unsafe { (api.get_gamepad_path)(pad) };
             // (On its cable and through its puck it takes sound at 8000 a second, over Bluetooth at
@@ -1086,7 +1096,7 @@ impl Reader {
                     _ if touchpad == Some(1) => Some("two trackpads, the right one pointing"),
                     _ => Some("touchpads"),
                 };
-                let senses = [(gyro.is_some(), "gyro"), (accel.is_some(), "accelerometer")];
+                let senses = [(!gyros.is_empty(), "gyro"), (!accels.is_empty(), "accelerometer")];
                 let haptic = haptics.map(|_| "trackpad haptics");
                 let senses: Vec<&str> = senses.iter().filter(|(has, _)| *has).map(|(_, what)| *what).chain(pads).chain(haptic).collect();
                 let with = if senses.is_empty() { String::new() } else { format!(", with {}", senses.join(", ")) };
@@ -1099,8 +1109,8 @@ impl Reader {
                 name,
                 xinputs,
                 remote,
-                gyro,
-                accel,
+                gyros,
+                accels,
                 touchpad,
                 steam,
                 haptics,
@@ -1149,7 +1159,7 @@ impl Reader {
                             jolt: None,
                             push: None,
                             touch: None,
-                            senses: open.gyro.is_some() || open.accel.is_some() || open.touchpad.is_some(),
+                            senses: !open.gyros.is_empty() || !open.accels.is_empty() || open.touchpad.is_some(),
                             trackball: open.steam,
                         });
                         shared.pads.len() - 1
@@ -1300,11 +1310,12 @@ fn read(api: &Api, open: &mut Open, into: &mut Gathered) {
         let which = which?;
         unsafe { (api.get_gamepad_sensor_data)(open.pad, which, values.as_mut_ptr(), 3) }.then_some(values)
     };
-    if let Some(turning) = sensor(open.gyro) {
+    let left_handed = crate::joycon::left_handed();
+    if let Some(turning) = sensor(pick(&open.gyros, GYROS, left_handed)) {
         into.turned = [0, 1, 2].map(|i| into.turned[i] + turning[i]);
         into.turns += 1;
     }
-    if let Some(push) = sensor(open.accel).map(|a| a.map(|v| v / GRAVITY)) {
+    if let Some(push) = sensor(pick(&open.accels, ACCELS, left_handed)).map(|a| a.map(|v| v / GRAVITY)) {
         into.push = Some(push);
         if into.jolt.is_none_or(|jolt| off_weight(push) > off_weight(jolt)) {
             into.jolt = Some(push);
@@ -1352,6 +1363,17 @@ mod tests {
             touch: None,
             senses: true, trackball: false,
         }
+    }
+
+    #[test]
+    fn of_two_joy_cons_the_dominant_hands_one_points() {
+        let pair = [6, 4];
+        assert_eq!(pick(&pair, GYROS, false), Some(6), "right-handed: the right Joy-Con's");
+        assert_eq!(pick(&pair, GYROS, true), Some(4), "left-handed: the left Joy-Con's");
+        assert_eq!(pick(&[2], GYROS, true), Some(2), "a pad's own gyro whatever the hand");
+        assert_eq!(pick(&[4], GYROS, false), Some(4), "only the left Joy-Con's: that one");
+        assert_eq!(pick(&[], ACCELS, false), None);
+        assert_eq!(pick(&[5, 3], ACCELS, true), Some(3));
     }
 
     #[test]
