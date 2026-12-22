@@ -19,6 +19,7 @@ use sb4_settings::{
 use std::cell::Cell;
 use std::path::PathBuf;
 
+mod loadouts;
 mod mods;
 mod phone;
 mod versions;
@@ -139,7 +140,7 @@ impl Harness {
                     sounds: audio,
                     s: interface_scale(screen),
                     time: *time,
-                    nav: if state.typing_search() { NavInput::default() } else { NavInput::read(ctx, &[]) },
+                    nav: if state.typing_text() { NavInput::default() } else { NavInput::read(ctx, &[]) },
                     last_hovered: *last_hovered,
                     hovered: Cell::new(None),
                 },
@@ -252,7 +253,7 @@ fn home_menu_opens_the_right_screens() {
     // Mods is under Game Files.
     h.click(home(2));
     assert_eq!(h.state.screen, Screen::Mods);
-    h.click(Id::new("mods_menu").with(3usize));
+    h.click(Id::new("mods_menu").with(4usize));
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(3));
     assert_eq!((h.state.screen, h.state.tab), (Screen::Settings, Tab::Display));
@@ -265,7 +266,7 @@ fn home_menu_opens_the_right_screens() {
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(2));
     assert_eq!(h.state.screen, Screen::Mods);
-    h.click(Id::new("mods_menu").with(3usize));
+    h.click(Id::new("mods_menu").with(4usize));
     assert_eq!(h.state.screen, Screen::Home);
     h.click(home(5));
     assert_eq!(h.state.screen, Screen::Updates);

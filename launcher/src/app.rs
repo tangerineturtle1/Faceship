@@ -885,7 +885,7 @@ impl LauncherApp {
     /// Whether the launcher takes text now, for the keyboard on the screen.
     #[cfg(any(target_os = "android", feature = "sdl-window"))]
     pub(crate) fn typing(&self) -> bool {
-        self.state.typing_search()
+        self.state.typing_text()
     }
 
     /// The keyboard on the screen was put away: the next touch of the search box brings it again.
@@ -2843,8 +2843,8 @@ impl LauncherApp {
         // While a binding prompt is open, presses belong to it.
         let nav = if binding || self.state.capture.is_some() || !focused {
             NavInput::default()
-        } else if self.state.typing_search() {
-            // The keys type into the search box: only the gamepad still moves (and so leaves it).
+        } else if self.state.typing_text() {
+            // The keys type into a box (the search, a loadout's name): only the gamepad still moves.
             NavInput::from_pad(&pad_nav)
         } else if self.pads.kind() == sb4_settings::PadKind::Steam {
             self.echo.heard_once(now, NavInput::read(ctx, &[]), NavInput::from_pad(&pad_nav))

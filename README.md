@@ -679,7 +679,8 @@ out as the root of an SD card for Riivolution (`riivolution/*.xml` and the files
 the launcher, Home, Mods lists the mods in the `mods` folder beside the settings file, each
 switched on or off for the game's next start (where two replace the same file, the one turned on
 first wins), and browses GameBanana's mods for the game, with their pictures, descriptions and
-credits. Install takes one with a click: only a file GameBanana's own scan calls clean, from
+credits. Loadouts keeps the mods turned on, in their order, under a name, to switch back to them
+with one press. Install takes one with a click: only a file GameBanana's own scan calls clean, from
 GameBanana's hosts, with its checksum checked; a zip is unpacked by the launcher, a 7z or rar by
 a program of your system's (bsdtar, 7-Zip, unrar or unar), which must be there. The disc's files are never changed:
 the game reads a mod's files in their place. A mod can replace the disc's files and add new

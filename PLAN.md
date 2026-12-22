@@ -4631,6 +4631,16 @@ The launcher and runtime share `crates/settings` (TOML at `%APPDATA%\sb4-recomp\
   written as text) reads as its default and costs none of the others; a file that is no TOML any
   more is kept as `settings.unreadable.toml` before a new one takes its place.
 
+- **Loadouts** (`[launcher.loadouts]`, launcher only): the player's sets of mods, a table of
+  tables by a number, one more than the largest there is (`[launcher.loadouts.1]`), each with its `name` and its
+  `mods` (folders, in the order `[game] mods` has them). A table and not a list, so that one that
+  cannot be read is left out by itself (`each_loadout`) and costs none of the others; none is
+  written while there are none, so a file without loadouts stays as it was. At most 100, names
+  of up to 40 letters, none the same as another whatever its capitals (`launcher/src/loadouts.rs`,
+  with its tests). Using one turns on exactly its mods still installed, in its order; the one in
+  use is the one with exactly the mods turned on, so none is stored. The game's own settings menu
+  keeps them as it writes its changes (tested in `crates/settings`).
+
 - **Updates** (`[updates]`, launcher only): `check_at_start` (on), `install_by_itself` (on) and
   `follow` (`releases`, or `nightly` for the newest commit of `main`). The launcher asks
   GitHub through the git program (the launcher holds no token; a copy the setup program made asks
@@ -6139,7 +6149,7 @@ compiled and tested on Windows and Linux, the launcher's phone screens and its S
   load, are only in a build asked for by name; Gradle and Mesa are pinned by hash; the scripts find the SDK on
   Linux and Windows too, not only on a Mac.
 - **`--no-mods`** (every system) starts the game with no mod applied.
-- **Not carried over from the fork's app**: a start without mods offered after a crash, named loadouts of mods, the mods' order by dragging,
+- **Not carried over from the fork's app**: a start without mods offered after a crash, the mods' order by dragging,
   GameBanana's categories and filters, and the panel on a second screen while playing. The launcher has
   none of these on any system.
 - **Still open**: everything on a device, first of all; the phone's vibration for the remote's; the
@@ -7464,6 +7474,16 @@ twoxy's port of Dolphin's `RiivolutionParser.cpp`) and `crates/hw/src/mods.rs` (
   Riivolution root in it as a mod, turned on, with a `.gamebanana` note of where it came from.
   Pictures come on four threads, decoded by `image` (JPEG, PNG, WebP) at no more than 1280
   across. Rows cut by the panel's edges fade into it.
+- **Loadouts**, the Mods screen's second item (`launcher/src/loadouts.rs` for what they do, with
+  its tests; `loadouts_page.rs` for the view): Save as New keeps the mods turned on, in their
+  order, as "Loadout N" (the first number free), renamed later, so a gamepad needs no keyboard.
+  Save to is offered while the mods turned on are a changed copy of the loadout last used or
+  saved since the launcher opened, and puts them in it. Use turns on exactly the loadout's mods
+  that are installed, in its order, and names those that are not, which stay in the loadout.
+  Rename types into the same box as GameBanana's search (`crates/look/src/ui/text_field.rs`);
+  Remove asks first, with Keep It chosen. A line at the top of Installed says which loadout is in
+  use, or that it was changed. A mod installed again is followed into its new folder in every
+  loadout (`follow_reinstall`). How they are kept: *Launcher contract*, Loadouts.
 - `[mods] N of the disc's files replaced by M mods` is said at start.
 
 ## Cutscene skip: looked for, not built

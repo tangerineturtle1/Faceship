@@ -257,7 +257,7 @@ fn a_mod_is_installed_from_a_file_of_the_players() {
     calls.answer("pick", &format!("path:{}", archive.display()));
     h.state.screen = Screen::Mods;
     h.frame(vec![]);
-    h.click(Id::new("mods_menu").with(2usize));
+    h.click(Id::new("mods_menu").with(3usize));
     until(&mut h, "the mod", |s| s.settings.game.mods.contains(&"Starlight Remix".to_string()));
     assert_eq!(calls.calls("pick"), [["mod"]]);
     assert!(h.state.mods_dir().join("Starlight Remix").is_dir() && !archive.exists());

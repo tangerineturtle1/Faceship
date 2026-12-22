@@ -10,8 +10,11 @@
 //! to the window through a channel, as reading the game's files does.
 
 use crate::gamebanana::{self, Details, File, Listed};
+use crate::loadouts;
+use crate::loadouts_page::LoadoutsView;
 use crate::mod_install;
 use crate::state::{Focus, Screen, State};
+use crate::ui::text_field::{text_field, type_into};
 use crate::ui::theme::{CutKind, Face};
 use crate::ui::widgets::{self, Kind, MenuItem, SMALL, TEXT};
 use crate::ui::{Cx, NavInput, Sfx, color};
@@ -31,6 +34,8 @@ pub enum View {
     /// The mods in the mods folder.
     #[default]
     Installed,
+    /// The loadouts: sets of mods saved by name (`loadouts_page.rs`).
+    Loadouts,
     /// GameBanana's list.
     Browse,
     /// One mod's page.
@@ -143,18 +148,6 @@ fn query_of(text: &str) -> String {
 fn has_words(one: &Listed, words: &[String]) -> bool {
     let name = one.name.to_lowercase();
     words.iter().all(|w| name.contains(w.as_str()))
-}
-
-/// The end of `text` that fits in `room` across at `size`: a long search shows what is being
-/// typed. Not noted as cut, as a box being typed into is not.
-fn tail_that_fits(cx: &Cx, text: &str, size: f32, room: f32) -> String {
-    let mut chars: Vec<char> = text.chars().collect();
-    let mut shown: String = chars.iter().collect();
-    while !chars.is_empty() && cx.theme.measure(Face::Body, &shown, size) > room {
-        chars.remove(0);
-        shown = chars.iter().collect();
-    }
-    shown
 }
 
 /// Where the screen gets GameBanana's answers and opens its pages: GameBanana and the system's
@@ -390,7 +383,7 @@ struct Removing {
 pub struct ModsPage {
     pub view: View,
     /// The folders in the mods folder, read when the screen opens and after an install.
-    installed: Vec<String>,
+    pub(crate) installed: Vec<String>,
     /// The GameBanana mods the mods folder has (by the note each folder installed from there
     /// keeps, [`MARKER`]), and the file of each.
     from_gamebanana: HashMap<u64, u64>,
@@ -417,9 +410,9 @@ pub struct ModsPage {
     results: HashMap<u64, Result<Vec<String>, String>>,
     pictures: Pictures,
     /// What the panel's foot says: the last thing done.
-    status: String,
+    pub(crate) status: String,
     /// Where the rows the panel drew last frame began and ended, for the fades at its edges.
-    extent: Option<(f32, f32)>,
+    pub(crate) extent: Option<(f32, f32)>,
     /// When the screen was entered last that the mods folder was read for (`State::screen_changed`).
     read_for: Option<f64>,
     /// The installed list's row whose Uninstall button the keys are on (not its switch).
@@ -437,6 +430,7 @@ pub struct ModsPage {
     ask_focus: usize,
     /// Mod folders being moved to the bin.
     removing: Option<Removing>,
+    pub(crate) loadouts: LoadoutsView,
     pub(crate) source: Source,
 }
 
@@ -693,7 +687,7 @@ fn cut_end(cx: &Cx, text: &str, size: f32, width: f32) -> String {
 /// tests, which allow a cut only in text whose length cannot be known ahead (a name from
 /// GameBanana: [`CutKind::ElidedUnknown`]).
 #[track_caller]
-fn line(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, color: Color32, kind: CutKind) {
+pub(crate) fn line(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, color: Color32, kind: CutKind) {
     // (Said before it is cut: a text with its end gone is not in the table.)
     let text = &*cx.theme.say(text);
     let fitted = cut_end(cx, text, size, rect.width());
@@ -705,7 +699,7 @@ fn line(ui: &Ui, cx: &Cx, rect: Rect, text: &str, size: f32, color: Color32, kin
 }
 
 /// What goes between the parts of a line.
-const DOT: &str = "  ·  ";
+pub(crate) const DOT: &str = "  ·  ";
 
 /// What a mod's author wrote is shown as it was written, in every language: none of it is taken
 /// for one of the launcher's sentences with values in them, some of which it may be like. (A text
@@ -799,33 +793,7 @@ fn search_box(ui: &Ui, cx: &Cx, rows: &mut widgets::Rows, text: &str, typing: &m
     let chosen = rows.keys().is_some_and(|k| k.select);
     let clear_width = if text.is_empty() { 0.0 } else { 126.0 * s };
     let field = Rect::from_min_max(rect.min, pos2(rect.right() - clear_width, rect.bottom()));
-    let id = Id::new(SEARCH_ID);
-    let response = ui.interact(field, id, Sense::click());
-    if response.hovered() {
-        cx.hover_tick(id);
-    }
-    if (response.clicked() || chosen) && !*typing {
-        cx.sfx(Sfx::Select);
-        *typing = true;
-    } else if *typing && response.clicked_elsewhere() {
-        *typing = false;
-    }
-    cx.theme.game_box(ui.painter(), field, cx.field_style(*typing || on_it || response.hovered()));
-    let inner = field.shrink2(vec2(16.0 * s, 0.0));
-    let size = TEXT * s;
-    let end = if text.is_empty() {
-        widgets::left_text(ui, cx, inner, "Search GameBanana", size, color::FAINT);
-        inner.left()
-    } else {
-        let shown = tail_that_fits(cx, text, size, inner.width() - 8.0 * s);
-        let drawn = cx.theme.text(ui.painter(), Face::Body, inner.left_center(), Align2::LEFT_CENTER, &shown, size, color::TEXT);
-        drawn.right()
-    };
-    // The caret, blinking, while it is typed into.
-    if *typing && (cx.time * 2.0).fract() < 0.6 {
-        let x = end + 2.0 * s;
-        ui.painter().line_segment([pos2(x, field.center().y - 11.0 * s), pos2(x, field.center().y + 11.0 * s)], Stroke::new(2.0 * s, color::TEXT));
-    }
+    text_field(ui, cx, field, Id::new(SEARCH_ID), text, "Search GameBanana", typing, on_it, chosen);
     if !text.is_empty() {
         let button = Rect::from_min_max(pos2(field.right() + 8.0 * s, rect.top()), rect.max);
         if widgets::button(ui, cx, button, Id::new("gamebanana_search_clear"), "Clear", Kind::Normal, true) {
@@ -863,7 +831,7 @@ fn fade_edges(ui: &Ui, cx: &Cx, panel: Rect, content: Rect, extent: (f32, f32)) 
 /// Narrows the Mods screen's rows to leave the scroll marker its room: the plate that marks the
 /// row the keys are on reaches 12 past a row's right end, and the marker's arrows are 22 wide at
 /// the right of the scrolling area, where the rows end 18 short of it.
-fn clear_of_marker(rows: &mut widgets::Rows) {
+pub(crate) fn clear_of_marker(rows: &mut widgets::Rows) {
     rows.right -= (12.0 + 22.0 + 2.0 - 18.0) * rows.s;
 }
 
@@ -946,6 +914,7 @@ impl State {
 
     /// The question about uninstalling a mod, over the screen.
     pub(crate) fn draw_mods_overlays(&mut self, ctx: &egui::Context, cx: &Cx) {
+        self.draw_loadout_question(ctx, cx);
         let Some(ask) = &self.mods.ask else { return };
         let bin = crate::trash::bin_name();
         let mut lines = vec![ask.name.clone()];
@@ -1125,6 +1094,8 @@ impl State {
                             for folder in made {
                                 set_on(&mut self.settings.game.mods, folder, true);
                             }
+                            let copies: Vec<String> = self.mods.marked.iter().filter(|(folder, m, _)| *m == id && !made.contains(folder)).map(|(folder, ..)| folder.clone()).collect();
+                            loadouts::follow_reinstall(&mut self.settings.launcher.loadouts, &copies, made);
                             self.mods.status = if older.is_empty() { "Installed and turned on." } else { "Installed; the copy before it is turned off." }.into();
                             self.mods.turned_off.insert(id, older);
                         }
@@ -1153,10 +1124,16 @@ impl State {
         self.mods.typing && self.screen == Screen::Mods && self.mods.view == View::Browse && !self.game_running
     }
 
-    /// Nothing more is typed into the search box.
+    /// Whether a box is typed into: the search box, or a loadout's name.
+    pub(crate) fn typing_text(&self) -> bool {
+        self.typing_search() || self.renaming_loadout()
+    }
+
+    /// Nothing more is typed into the search box, nor into a loadout's name (left as it was).
     #[cfg(any(target_os = "android", feature = "sdl-window"))]
     pub(crate) fn stop_typing(&mut self) {
         self.mods.typing = false;
+        self.mods.loadouts.renaming = None;
     }
 
     /// Asks GameBanana for what is in the search box, unless that is asked already. Fewer
@@ -1182,52 +1159,18 @@ impl State {
         if !self.mods.typing {
             return;
         }
-        let events = ctx.input(|i| i.events.clone());
         let before = self.mods.search.clone();
-        let mut leave = false;
-        let mut search = false;
-        let mut down = false;
-        for event in events {
-            match event {
-                egui::Event::Text(text) | egui::Event::Paste(text) => {
-                    for c in text.chars().filter(|c| !c.is_control()) {
-                        if self.mods.search.chars().count() < gamebanana::SEARCH_MOST {
-                            self.mods.search.push(c);
-                        }
-                    }
-                }
-                egui::Event::Key { key, pressed: true, modifiers, repeat, .. } => match key {
-                    egui::Key::Backspace if modifiers.ctrl || modifiers.alt => {
-                        let kept = self.mods.search.trim_end().rfind(' ').map_or(0, |at| at + 1);
-                        self.mods.search.truncate(kept);
-                    }
-                    egui::Key::Backspace => {
-                        self.mods.search.pop();
-                    }
-                    egui::Key::Enter if !repeat => {
-                        leave = true;
-                        search = true;
-                    }
-                    egui::Key::Escape => leave = true,
-                    egui::Key::ArrowDown | egui::Key::Tab => {
-                        leave = true;
-                        down = true;
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
+        let typed = type_into(ctx, &mut self.mods.search, gamebanana::SEARCH_MOST);
         if self.mods.search != before {
             self.mods.search_edited = Some(now);
         }
-        if leave {
+        if typed.left() {
             self.mods.typing = false;
         }
-        if search {
+        if typed.enter {
             self.search_now();
         }
-        if down {
+        if typed.down {
             self.row = 1;
             self.row_moved = true;
         }
@@ -1365,6 +1308,7 @@ impl State {
         }
         match self.mods.view {
             View::Installed => "Turned on, a mod plays from the game's next start.".into(),
+            View::Loadouts => "Used, a loadout plays from the game's next start.".into(),
             View::Browse | View::Mod if !query_of(&self.mods.search).is_empty() => match &self.mods.found {
                 Some(found) if found.page > 0 && found.query == query_of(&self.mods.search) => {
                     // (GameBanana's count may have others' mods in it, left out here.)
@@ -1379,7 +1323,7 @@ impl State {
     }
 
     pub(crate) fn draw_mods(&mut self, ui: &mut Ui, cx: &Cx, l: &Layout, nav: NavInput) {
-        const BACK: usize = 3;
+        const BACK: usize = 4;
         if self.mods.read_for != Some(self.screen_changed) {
             self.mods.read_for = Some(self.screen_changed);
             self.refresh_mods();
@@ -1387,6 +1331,7 @@ impl State {
         if let Some((name, folders, id)) = self.mods.ask_next.take() {
             self.ask_uninstall_of(name, folders, id);
         }
+        self.ask_remove_loadout_now();
         self.mods.pictures.take(ui.ctx());
         let mut nav = nav;
         // While the search box is typed into only the gamepad moves: a press of it leaves the
@@ -1395,6 +1340,7 @@ impl State {
             self.mods.typing = false;
             nav = NavInput::default();
         }
+        self.loadout_name_keys(&mut nav);
         // Back on a mod's page goes back to the list, to the row it was opened from.
         if self.focus == Focus::Panel && nav.back && self.mods.view == View::Mod {
             nav.back = false;
@@ -1403,6 +1349,7 @@ impl State {
         }
         let items = [
             MenuItem::new("Installed"),
+            MenuItem::new("Loadouts"),
             MenuItem::new("GameBanana"),
             // (An app has no folder to open: a file is picked instead.)
             if self.host.is_some() { MenuItem::new("Install from a File").enabled(!self.installing_mod()) } else { MenuItem::new("Open Mods Folder") },
@@ -1432,7 +1379,8 @@ impl State {
                 self.refresh_mods();
                 self.enter_panel();
             }
-            Some(1) => {
+            Some(1) => self.open_loadouts(),
+            Some(2) => {
                 self.mods.view = View::Browse;
                 self.mods.open = None;
                 self.mods.status.clear();
@@ -1441,12 +1389,12 @@ impl State {
                 }
                 self.enter_panel();
             }
-            Some(2) if self.host.is_some() => {
+            Some(3) if self.host.is_some() => {
                 if let Some(host) = self.host.clone() {
                     self.pick_mod(&host);
                 }
             }
-            Some(2) => {
+            Some(3) => {
                 let dir = self.mods_dir();
                 if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| crate::saves::open_folder(&dir)) {
                     eprintln!("[mods] {} could not be opened: {e}", dir.display());
@@ -1467,7 +1415,12 @@ impl State {
             return;
         };
         widgets::panel(ui, cx, panel);
-        widgets::panel_title(ui, cx, panel, if self.mods.view == View::Installed { "Mods" } else { "GameBanana" });
+        let title = match self.mods.view {
+            View::Installed => "Mods",
+            View::Loadouts => "Loadouts",
+            View::Browse | View::Mod => "GameBanana",
+        };
+        widgets::panel_title(ui, cx, panel, title);
         if l.whole.is_some() && widgets::panel_back(ui, cx, panel) {
             if self.mods.view == View::Mod {
                 self.close_mod();
@@ -1485,6 +1438,7 @@ impl State {
         self.mods.extent = None;
         match self.mods.view {
             View::Installed => self.draw_installed(ui, cx, content, keys),
+            View::Loadouts => self.draw_loadouts(ui, cx, content, keys),
             View::Browse => self.draw_browse(ui, cx, content, keys),
             View::Mod => self.draw_mod(ui, cx, content, keys),
         }
@@ -1498,6 +1452,7 @@ impl State {
         self.scrolled_rows(ui, cx, content, "mods_installed", keys, |state, ui, rows| {
             clear_of_marker(rows);
             let first = rows.y;
+            state.loadout_line(ui, cx, rows);
             if state.mods.installed.is_empty() {
                 rows.note(ui, cx, "No mods yet. Install one from GameBanana, or unpack one into the mods folder: a mod is a folder with a riivolution folder in it.", color::FAINT);
                 rows.note(ui, cx, &dir.display().to_string(), color::FAINT);

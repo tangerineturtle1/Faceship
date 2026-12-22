@@ -26,6 +26,7 @@ pub use region::{DiscLanguage, Region, unknown_version};
 pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, LAUNCHER_PIPE, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name, set_system_tag};
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -2548,6 +2549,11 @@ pub struct LauncherSettings {
     /// Android: draw the game with the device's own graphics driver, though the player has put
     /// another one in the app.
     pub system_driver: bool,
+    /// The player's saved sets of mods, each by an id of its own (see [`Loadout`]). A table and
+    /// not a list, so that one a version cannot read is left out by itself and costs none of the
+    /// others. Not written while there are none.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "each_loadout")]
+    pub loadouts: BTreeMap<String, Loadout>,
 }
 
 impl Default for LauncherSettings {
@@ -2557,8 +2563,24 @@ impl Default for LauncherSettings {
             music_track: String::new(),
             music_shuffle: false,
             system_driver: false,
+            loadouts: BTreeMap::new(),
         }
     }
+}
+
+/// A set of mods saved by name: the mod folders turned on, in their order (the first wins where
+/// two replace the same file), to turn on again together.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Loadout {
+    pub name: String,
+    /// Folders in [`Settings::mods_dir`], as [`GameSettings::mods`] has them.
+    pub mods: Vec<String>,
+}
+
+/// The loadouts of a file, less any that cannot be read as one: each is read by itself.
+fn each_loadout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Loadout>, D::Error> {
+    let table = BTreeMap::<String, toml::Value>::deserialize(d)?;
+    Ok(table.into_iter().filter_map(|(id, value)| Some((id, value.try_into().ok()?))).collect())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3820,5 +3842,70 @@ mod tests {
         assert_eq!(launcher_data_dir(Some(data.clone().into_os_string())), Some(data));
         assert_eq!(launcher_data_dir(Some(std::ffi::OsString::new())), None, "set, but empty");
         assert_eq!(launcher_data_dir(None), None);
+    }
+
+    fn loadout(name: &str, mods: &[&str]) -> Loadout {
+        Loadout { name: name.into(), mods: mods.iter().map(|m| m.to_string()).collect() }
+    }
+
+    #[test]
+    fn loadouts_round_trip_with_their_names_and_order_as_written() {
+        let mut s = Settings::default();
+        let none = s.to_toml().unwrap();
+        assert!(!none.contains("loadouts"), "none: nothing is written, so a file is as it was");
+        s.launcher.loadouts.insert("1".into(), loadout("Été à Château-d'Œx", &["Zeta", "Alpha", "Mid"]));
+        s.launcher.loadouts.insert("2".into(), loadout("星のかけら \"Speedrun\"", &["Alpha"]));
+        s.launcher.loadouts.insert("3".into(), loadout("Nothing On", &[]));
+        let back = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.launcher.loadouts["1"].mods, ["Zeta", "Alpha", "Mid"], "in their order");
+        // A file from before there were loadouts reads as none.
+        assert!(Settings::from_toml("[launcher]\nmute_music = true\n").unwrap().launcher.loadouts.is_empty());
+        assert_eq!(Settings::from_toml(&none).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn a_loadout_that_cannot_be_read_costs_only_itself() {
+        let mut s = Settings::default();
+        s.launcher.mute_music = true;
+        s.launcher.loadouts.insert("1".into(), loadout("Good", &["A", "B"]));
+        s.launcher.loadouts.insert("3".into(), loadout("Also Good", &["C"]));
+        let text = s.to_toml().unwrap();
+        for bad in ["[launcher.loadouts.2]\nname = \"Bad\"\nmods = 5\n", "[launcher.loadouts.2]\nmods = [\"A\"]\n", "[launcher.loadouts]\n2 = \"not a table\"\n"] {
+            let read = Settings::from_toml(&format!("{text}{bad}")).unwrap_or_else(|e| panic!("{bad}: {e}"));
+            assert_eq!(read.launcher, s.launcher, "{bad}");
+        }
+        // Loadouts that are not a table at all: none, and the rest of the table kept.
+        let read = Settings::from_toml("[launcher]\nmute_music = true\nloadouts = 7\n").unwrap();
+        assert!(read.launcher.mute_music && read.launcher.loadouts.is_empty());
+    }
+
+    #[test]
+    fn loadouts_survive_the_games_own_settings_menu() {
+        let path = temp_file("loadouts");
+        let mut s = Settings::default();
+        s.game.mods = vec!["B".into(), "A".into()];
+        s.launcher.loadouts.insert("1".into(), loadout("Mine", &["B", "A"]));
+        s.save_to(&path).unwrap();
+        // As the game's menu writes a change: the file read afresh, its change made, written.
+        let before = Settings::load_from(&path).unwrap();
+        let mut after = before.clone();
+        after.audio.master_volume = 0.5;
+        let mut on_disk = Settings::load_from(&path).unwrap();
+        on_disk.apply_changes(&before, &after).unwrap();
+        on_disk.save_to(&path).unwrap();
+        let read = Settings::load_from(&path).unwrap();
+        assert_eq!(read.launcher.loadouts, s.launcher.loadouts);
+        assert_eq!(read.audio.master_volume, 0.5);
+        // And a loadout the launcher saved meanwhile is kept by the game's next change.
+        let mut launcher = read.clone();
+        launcher.launcher.loadouts.insert("2".into(), loadout("New", &["A"]));
+        launcher.save_to(&path).unwrap();
+        let mut on_disk = Settings::load_from(&path).unwrap();
+        let mut later = after.clone();
+        later.audio.master_volume = 0.75;
+        on_disk.apply_changes(&after, &later).unwrap();
+        assert_eq!(on_disk.launcher.loadouts.len(), 2);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 }

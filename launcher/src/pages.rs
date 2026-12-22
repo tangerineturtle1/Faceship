@@ -32,6 +32,7 @@ impl State {
             || self.update_question_up()
             || self.hd_question_up()
             || self.mods_question_up()
+            || self.loadout_question_up()
             || self.saves.busy()
         {
             NavInput::default()

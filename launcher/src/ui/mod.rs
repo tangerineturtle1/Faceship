@@ -7,7 +7,7 @@ use crate::capture::Pads;
 use sb4_settings::InputBind;
 use std::ops::Deref;
 
-pub use sb4_look::ui::{NavInput, Sfx, Sounds, color, fade, mix, theme, widgets};
+pub use sb4_look::ui::{NavInput, Sfx, Sounds, color, fade, mix, text_field, theme, widgets};
 
 /// Everything a control needs in order to draw itself and make a sound: the shared context
 /// (which the controls take), and the launcher's own devices.

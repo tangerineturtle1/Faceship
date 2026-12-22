@@ -194,7 +194,7 @@ fn gamebanana_shows_each_mod_with_its_picture_and_installs_it_with_a_click() {
     h.state.mods.source = source();
     h.click(Id::new("home_menu").with(2usize));
     assert_eq!(h.state.screen, Screen::Mods);
-    h.click(Id::new("mods_menu").with(1usize));
+    h.click(Id::new("mods_menu").with(2usize));
     assert_eq!(h.state.mods.view, View::Browse);
     wait(&mut h, "the list", |h| h.state.mods.listed_count() == 2);
     // Each mod's picture comes in.
@@ -258,6 +258,7 @@ fn install_again_turns_the_older_copy_off_and_keeps_it() {
     let install = Id::new(("gamebanana_install_page", 101u64));
     h.click(install);
     wait(&mut h, "the install", |h| !h.state.mods.installing() && h.state.mods.result_of(101).is_some());
+    let loadout = crate::loadouts::save_as_new(&mut h.state.settings.launcher.loadouts, &["Other".to_string(), "Cosmic Garden Galaxy".to_string()]).unwrap();
     h.frame(vec![]);
     h.click(install);
     wait(&mut h, "the second install", |h| !h.state.mods.installing() && h.state.mods.result_of(101).is_some());
@@ -266,6 +267,8 @@ fn install_again_turns_the_older_copy_off_and_keeps_it() {
     assert!(mods.contains(&"Cosmic Garden Galaxy (2)".to_string()), "the new copy is on: {mods:?}");
     assert!(!mods.contains(&"Cosmic Garden Galaxy".to_string()), "the older copy is off: {mods:?}");
     assert!(h.state.mods_dir().join("Cosmic Garden Galaxy/riivolution").is_dir(), "the older copy is kept");
+    // A loadout that had the older copy has the new one in its place.
+    assert_eq!(h.state.settings.launcher.loadouts[&loadout].mods, ["Other", "Cosmic Garden Galaxy (2)"]);
 }
 
 /// Page 2 of the list fails the first time it is asked for.
@@ -677,6 +680,15 @@ pub(super) fn sweep(h: &mut Harness, size: (f32, f32)) -> Vec<Short> {
     let folder = mod_folder(h, "Cosmic Garden Galaxy", true);
     h.state.refresh_mods();
     found.extend(watched(h, size, "Mods: Installed"));
+    h.state.open_loadouts();
+    found.extend(watched(h, size, "Mods: no loadouts"));
+    crate::loadouts::save_as_new(&mut h.state.settings.launcher.loadouts, &["Cosmic Garden Galaxy".to_string(), "Not Installed".to_string()]).unwrap();
+    crate::loadouts::save_as_new(&mut h.state.settings.launcher.loadouts, &[]).unwrap();
+    found.extend(watched(h, size, "Mods: Loadouts"));
+    h.state.mods.view = View::Installed;
+    found.extend(watched(h, size, "Mods: Installed, with a loadout in use"));
+    h.state.settings.launcher.loadouts.clear();
+    h.state.mods.view = View::Installed;
     h.state.ask_uninstall("Cosmic Garden Galaxy");
     found.extend(watched(h, size, "Mods: the question about uninstalling one"));
     h.state.mods.close_question_for_tests();

@@ -15,6 +15,8 @@ pub mod gamebanana;
 pub mod hdpack;
 pub mod host;
 pub mod icns;
+pub mod loadouts;
+mod loadouts_page;
 pub mod mods_page;
 pub mod mod_install;
 #[cfg(test)]
