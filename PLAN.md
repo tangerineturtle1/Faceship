@@ -6103,7 +6103,9 @@ compiled and tested on Windows and Linux, the launcher's phone screens and its S
   `android/front` builds `launcher/` as a library that SDL starts (`SDL_main`), in `HomeActivity`, an
   SDL activity as the game's is. `launcher/src/sdl_window.rs` is the launcher's window there: egui's
   frames through wgpu on a surface that comes and goes with the activity, SDL's fingers, keys and
-  text as egui's events. The feature `sdl-window` builds the same window on a computer
+  text as egui's events. It is made full screen, as the game's is: SDL lays any other window out
+  below the status bar, whose place stayed black once the bar was hidden (seen on an AYN Thor). The
+  feature `sdl-window` builds the same window on a computer
   (`cargo run --release -p sb4-launcher --features sdl-window -- --phone`), which is how it was tried.
 - **What only Android can do** goes over one call (`launcher/src/host.rs`, trait `Calls`; the other
   end is `host/LauncherHost.kt`): file pickers, sharing a report, the import of a bundle, whether the

@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 type SdlWindow = *mut c_void;
 
 /// `SDL_WindowFlags` used.
+const FULLSCREEN: u64 = 0x1;
 const HIGH_PIXEL_DENSITY: u64 = 0x2000;
 const INPUT_FOCUS: u64 = 0x200;
 const VULKAN: u64 = 0x1000_0000;
@@ -422,6 +423,13 @@ struct Window {
     shoot: bool,
 }
 
+/// On Android a full-screen window, as the game's is: SDL lays any other out below the status bar,
+/// whose place then stays black once the bar is hidden.
+fn window_flags() -> u64 {
+    let flags = VULKAN | HIGH_PIXEL_DENSITY;
+    if cfg!(target_os = "android") { flags | FULLSCREEN } else { flags }
+}
+
 /// Opens the window, `size` points large where the system leaves that to it, and runs the
 /// launcher that `make` makes in it until it closes.
 pub fn run(title: &str, size: (f32, f32), make: impl FnOnce(Opened) -> Option<LauncherApp>) -> Result<(), String> {
@@ -438,7 +446,7 @@ pub fn run(title: &str, size: (f32, f32), make: impl FnOnce(Opened) -> Option<La
     // screens, and keeps the screen on from then: a hint would come too late.)
     sb4_sdl::let_screen_sleep(true);
     let title = CString::new(title).unwrap_or_default();
-    let window = unsafe { (api.create_window)(title.as_ptr(), size.0 as c_int, size.1 as c_int, VULKAN | HIGH_PIXEL_DENSITY) };
+    let window = unsafe { (api.create_window)(title.as_ptr(), size.0 as c_int, size.1 as c_int, window_flags()) };
     if window.is_null() {
         return Err(format!("the window could not be made: {}", sb4_sdl::error()));
     }
