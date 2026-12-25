@@ -1,0 +1,46 @@
+name: Build Android Game Bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      game_url:
+        description: 'Direct download URL for your SMG2 dump (.rvz or .iso)'
+        required: true
+      file_name:
+        description: 'Filename to save as (e.g. game.rvz or game.iso)'
+        required: true
+        default: 'game.rvz'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Download Android NDK r28
+        run: |
+          wget -q https://google.com
+          unzip -q android-ndk-r28-linux.zip
+          echo "ANDROID_NDK_HOME=$PWD/android-ndk-r28" >> $GITHUB_ENV
+
+      - name: Download game dump
+        run: |
+          curl -L "${{ github.event.inputs.game_url }}" -o "${{ github.event.inputs.file_name }}"
+          ls -lh "${{ github.event.inputs.file_name }}"
+
+      - name: Build sb4 and generate Android bundle
+        run: |
+          cargo build --release -p sb4
+          ./target/release/sb4 extract "${{ github.event.inputs.file_name }}" --out extracted
+          ./target/release/sb4 android
+
+      - name: Upload Game Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: faceship-android-bundle
+          path: ~/FaceShip-bundles/faceship-game-*.zip
+          retention-days: 1
