@@ -497,7 +497,21 @@ pub fn install_or_stop(archive: &Path, name: &str, mods_dir: &Path, stop: &dyn F
         let base = folder_name(name);
         let mut made = Vec::new();
         for (i, root) in roots.iter().enumerate() {
-            let first = if roots.len() == 1 { base.clone() } else { format!("{base} {}", i + 1) };
+            // A pack of several mods: each is named after its own folder in the archive
+            // (`05 Infinite Health`), so the mods list says which is which. A root that is
+            // the unpacking folder itself, or whose folder name cleans away to nothing,
+            // keeps the numbered name.
+            let own = (roots.len() > 1 && root != &staging)
+                .then(|| root.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .flatten()
+                .map(|raw| (folder_name(&raw), raw))
+                .filter(|(own, raw)| own != "mod" || raw.trim().eq_ignore_ascii_case("mod"))
+                .map(|(own, _)| own);
+            let first = match own {
+                Some(own) => format!("{base} - {own}"),
+                None if roots.len() == 1 => base.clone(),
+                None => format!("{base} {}", i + 1),
+            };
             let mut folder = first.clone();
             let mut n = 2;
             while mods_dir.join(&folder).exists() {
@@ -616,6 +630,26 @@ mod tests {
         zip_with(&unsafe_zip, &[("../evil.txt", b"x")]);
         assert!(unpack(&unsafe_zip, &dir.join("out")).is_err());
         assert!(!dir.join("evil.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_mod_in_a_pack_is_named_after_its_own_folder() {
+        let dir = scratch("pack");
+        let archive = dir.join("pack.zip");
+        zip_with(
+            &archive,
+            &[
+                ("05 Infinite Health/riivolution/a.xml", b"<wiidisc/>"),
+                ("09 Moon Jump/riivolution/b.xml", b"<wiidisc/>"),
+            ],
+        );
+        assert_eq!(
+            install(&archive, "Galaxy 2 Cheat Pack", &dir.join("mods")).unwrap(),
+            vec!["Galaxy 2 Cheat Pack - 05 Infinite Health", "Galaxy 2 Cheat Pack - 09 Moon Jump"]
+        );
+        assert!(dir.join("mods/Galaxy 2 Cheat Pack - 05 Infinite Health/riivolution/a.xml").is_file());
+        assert!(dir.join("mods/Galaxy 2 Cheat Pack - 09 Moon Jump/riivolution/b.xml").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
