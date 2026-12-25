@@ -4,10 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: 'Direct download URL for your SMG2 dump (.rvz or .iso)'
+        description: 'Direct download URL for your SMG2 dump'
         required: true
+        default: 'https://ts.buzzheavier.com/d/2n1ex6hg2p7c?v=LtLbfPxdZgboeoKLdwvBrTaZ7b7ap8iIeaNXvHKRicv0TehDpsdDRXYGjnNOozYOAbGd22a2XsVNJEQcfyvL8Rn1FhBE1txXt2uRXbh9bmqu3Jfx-NulDVCpHa4d8LeCpwE5fY3rLKSdTxPp9bdx6rxxsLoBjdDoIb2ShBElT1byzajGGdPRYvU4q9-Iq8zMpX4LOCFidS_5BdfoBxecv5PIhhAe3LBMRohhbLkV4-9Mj5DMPT-uGEMbq57rQDMkNWlTicNT22LVZXqDDpZ5u7o'
       file_name:
-        description: 'Filename to save as (e.g. game.rvz or game.iso)'
+        description: 'Filename to save as (game.rvz or game.iso)'
         required: true
         default: 'game.rvz'
 
@@ -44,3 +45,4 @@ jobs:
           name: faceship-android-bundle
           path: ~/FaceShip-bundles/faceship-game-*.zip
           retention-days: 1
+
