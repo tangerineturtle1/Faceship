@@ -12,7 +12,7 @@
 use crate::mod_install::Format;
 use md5::{Digest, Md5};
 use serde_json::Value;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use ureq::ResponseExt;
@@ -520,10 +520,10 @@ pub fn picture(url: &str) -> Result<Vec<u8>, String> {
     response.body_mut().with_config().limit(MAX_PICTURE).read_to_vec().map_err(|e| format!("GameBanana: {e}"))
 }
 
-/// Downloads `file` into `folder`, checked; `progress` is told the bytes so far. The path of
-/// the file written.
-/// `progress` is told the bytes had so far; it says whether to go on (no: the install was
-/// cancelled, and what was had of the file goes).
+/// Downloads `file` into `folder`, checked; the path of the file written. A download that
+/// breaks off is taken up again where it stopped, [`RESUMES`] times at the most. `progress` is
+/// told the bytes had so far; it says whether to go on (no: the install was cancelled, and what
+/// was had of the file goes).
 pub fn download(file: &File, folder: &Path, progress: &dyn Fn(u64) -> bool) -> Result<PathBuf, String> {
     if let Some(why) = file.refusal() {
         return Err(format!("{} is not downloaded: {why}", file.name));
@@ -535,27 +535,54 @@ pub fn download(file: &File, folder: &Path, progress: &dyn Fn(u64) -> bool) -> R
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let out = folder.join(safe_name(&file.name, file.id));
     let part = out.with_extension("part");
-    let mut response = agent(true).get(&url).call().map_err(|e| format!("GameBanana: {e}"))?;
+    let agent = agent(true);
+    let mut response = agent.get(&url).call().map_err(|e| format!("GameBanana: {e}"))?;
     // Where the redirect led: files.gamebanana.com, and nowhere else.
     let at = response.get_uri().to_string();
     if !on_gamebanana(&at) {
         return Err(format!("the download went on to {at}, not GameBanana: it is not kept"));
     }
     let result = (|| {
-        let mut reader = response.body_mut().with_config().limit(MAX_DOWNLOAD).reader();
         let mut writer = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
         let mut md5 = Md5::new();
-        let (mut buffer, mut done) = (vec![0u8; 1 << 16], 0u64);
+        let mut done = 0u64;
+        let mut resumed = 0;
         loop {
-            let n = reader.read(&mut buffer).map_err(|e| format!("GameBanana: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            writer.write_all(&buffer[..n]).map_err(|e| format!("{}: {e}", part.display()))?;
-            md5.update(&buffer[..n]);
-            done += n as u64;
-            if !progress(done) {
-                return Err(crate::mod_install::STOPPED.into());
+            match read_into(&mut response, &mut writer, &mut md5, &mut done, progress) {
+                Ok(()) => break,
+                Err(Broke::Off(e)) if resumed < RESUMES => {
+                    // GameBanana's file servers can be slow, and drop a download part way: it is
+                    // taken up again where it stopped (from GameBanana itself again, as it said
+                    // the first time), rather than started over.
+                    resumed += 1;
+                    eprintln!("[mods] the download of {} stopped at {done} bytes ({e}): going on from there", file.name);
+                    std::thread::sleep(Duration::from_secs(2 * resumed));
+                    if !progress(done) {
+                        return Err(crate::mod_install::STOPPED.into());
+                    }
+                    response = match agent.get(&url).header("Range", format!("bytes={done}-")).call() {
+                        Ok(response) => response,
+                        Err(e) => {
+                            eprintln!("[mods] {}: {e}", file.name);
+                            continue;
+                        }
+                    };
+                    if !on_gamebanana(&response.get_uri().to_string()) {
+                        return Err("the download went on elsewhere than GameBanana: it is not kept".into());
+                    }
+                    match resumes_at(&response) {
+                        Some(from) if from == done => {}
+                        // The whole file again (a server that does not send parts): from the start.
+                        _ if response.status() == 200 => {
+                            writer.set_len(0).and_then(|()| writer.rewind()).map_err(|e| format!("{}: {e}", part.display()))?;
+                            md5 = Md5::new();
+                            done = 0;
+                        }
+                        _ => return Err(format!("GameBanana: the download could not be taken up again at {done} bytes")),
+                    }
+                }
+                Err(Broke::Off(e)) => return Err(format!("GameBanana: {e}")),
+                Err(Broke::Here(e)) => return Err(e),
             }
         }
         let got = format!("{:x}", md5.finalize());
@@ -570,6 +597,52 @@ pub fn download(file: &File, folder: &Path, progress: &dyn Fn(u64) -> bool) -> R
         let _ = std::fs::remove_file(&part);
     }
     result.map(|()| out)
+}
+
+/// How many times a download that broke off is taken up again.
+const RESUMES: u64 = 8;
+
+/// Why a download stopped before its end.
+enum Broke {
+    /// The network: it may be taken up again.
+    Off(String),
+    /// Here (the file could not be written, too much came, the install was cancelled).
+    Here(String),
+}
+
+/// Where the part `response` brings starts, as its `Content-Range` says (`bytes 1000-1999/5000`):
+/// none for a whole file.
+fn resumes_at(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {
+    if response.status() != 206 {
+        return None;
+    }
+    let range = response.headers().get("content-range")?.to_str().ok()?;
+    range.trim().strip_prefix("bytes")?.trim().split('-').next()?.trim().parse().ok()
+}
+
+/// Writes what `response` brings to `writer`, and into `md5`, `done` being the bytes had before
+/// it; `progress` is told the bytes had, and says whether to go on.
+fn read_into(response: &mut ureq::http::Response<ureq::Body>, writer: &mut std::fs::File, md5: &mut Md5, done: &mut u64, progress: &dyn Fn(u64) -> bool) -> Result<(), Broke> {
+    let mut reader = response.body_mut().with_config().limit(MAX_DOWNLOAD.saturating_sub(*done)).reader();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            // (More than the most a mod is: not taken up again.)
+            Err(e) if e.get_ref().and_then(|inner| inner.downcast_ref::<ureq::Error>()).is_some_and(|e| matches!(e, ureq::Error::BodyExceedsLimit(_))) => {
+                return Err(Broke::Here(format!("GameBanana: {e}")));
+            }
+            Err(e) => return Err(Broke::Off(e.to_string())),
+        };
+        writer.write_all(&buffer[..n]).map_err(|e| Broke::Here(e.to_string()))?;
+        md5.update(&buffer[..n]);
+        *done += n as u64;
+        if !progress(*done) {
+            return Err(Broke::Here(crate::mod_install::STOPPED.into()));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -687,6 +760,52 @@ mod tests {
         assert_eq!(host_of("drive.google.com/x").as_deref(), Some("drive.google.com"));
         assert!(!says_something("- a Mod for Super Mario Galaxy 2"));
         assert!(says_something("Return to Isle Delfino!"));
+    }
+
+    /// A body that brings `bytes` and then breaks off, as a dropped connection does.
+    struct BreaksOff(std::io::Cursor<Vec<u8>>);
+
+    impl Read for BreaksOff {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.read(buf)? {
+                0 => Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "Peer disconnected")),
+                n => Ok(n),
+            }
+        }
+    }
+
+    fn response(status: u16, range: Option<&str>, body: ureq::Body) -> ureq::http::Response<ureq::Body> {
+        let mut builder = ureq::http::Response::builder().status(status);
+        if let Some(range) = range {
+            builder = builder.header("content-range", range);
+        }
+        builder.body(body).unwrap()
+    }
+
+    #[test]
+    fn a_download_that_breaks_off_is_taken_up_where_it_stopped() {
+        let whole: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let dir = std::env::temp_dir().join(format!("sb4-gamebanana-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut writer = std::fs::File::create(dir.join("mod.part")).unwrap();
+        let (mut md5, mut done) = (Md5::new(), 0u64);
+        // The first 70,000 bytes, then the connection drops: what came is kept.
+        let mut first = response(200, None, ureq::Body::builder().reader(BreaksOff(std::io::Cursor::new(whole[..70_000].to_vec()))));
+        assert!(matches!(read_into(&mut first, &mut writer, &mut md5, &mut done, &|_| true), Err(Broke::Off(_))));
+        assert_eq!(done, 70_000);
+        // The rest, asked for from there.
+        let mut rest = response(206, Some("bytes 70000-199999/200000"), ureq::Body::builder().data(whole[70_000..].to_vec()));
+        assert_eq!(resumes_at(&rest), Some(70_000));
+        assert!(read_into(&mut rest, &mut writer, &mut md5, &mut done, &|_| true).is_ok());
+        drop(writer);
+        assert_eq!(std::fs::read(dir.join("mod.part")).unwrap(), whole);
+        assert_eq!(format!("{:x}", md5.finalize()), format!("{:x}", Md5::digest(&whole)));
+        // A whole file sent again is no part; cancelled, it stops.
+        assert_eq!(resumes_at(&response(200, Some("bytes 0-9/10"), ureq::Body::builder().data(vec![0u8; 10]))), None);
+        let mut writer = std::fs::File::create(dir.join("other.part")).unwrap();
+        let mut again = response(200, None, ureq::Body::builder().data(whole.clone()));
+        assert!(matches!(read_into(&mut again, &mut writer, &mut Md5::new(), &mut 0, &|_| false), Err(Broke::Here(_))));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -33,6 +33,7 @@ mod recomplauncher;
 mod sdl;
 mod setup;
 mod steam;
+mod tiles;
 mod toolchain;
 mod watch;
 

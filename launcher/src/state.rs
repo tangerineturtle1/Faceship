@@ -1149,28 +1149,18 @@ impl State {
         let language = self.settings.play.language;
         let say = move |text: &str| sb4_look::words::say_in(language, text);
         std::thread::spawn(move || {
-            let mut dialog = rfd::FileDialog::new();
-            if let Some(dir) = start {
-                dialog = dialog.set_directory(dir);
-            }
-            let picked = match target {
-                PathTarget::ExtractedDir => dialog
-                    .set_title(&say("Choose your extracted game folder"))
-                    .pick_folder(),
-                PathTarget::DiscImage => dialog
-                    .set_title(&say("Choose your disc image"))
-                    .add_filter(&say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso"])
-                    .add_filter(&say("All files"), &["*"])
-                    .pick_file(),
-                PathTarget::CommonKey => dialog
-                    .set_title(&say("Choose your common key file"))
-                    .add_filter(&say("Key files"), &["bin", "key"])
-                    .add_filter(&say("All files"), &["*"])
-                    .pick_file(),
-                PathTarget::TexturePack => dialog
-                    .set_title(&say("Choose the texture pack's folder"))
-                    .pick_folder(),
+            use crate::desktop::FileAsk;
+            let dialog = match target {
+                PathTarget::ExtractedDir => FileAsk::folder(&say("Choose your extracted game folder")),
+                PathTarget::DiscImage => FileAsk::file(&say("Choose your disc image"))
+                    .filter(&say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso"])
+                    .filter(&say("All files"), &["*"]),
+                PathTarget::CommonKey => FileAsk::file(&say("Choose your common key file"))
+                    .filter(&say("Key files"), &["bin", "key"])
+                    .filter(&say("All files"), &["*"]),
+                PathTarget::TexturePack => FileAsk::folder(&say("Choose the texture pack's folder")),
             };
+            let picked = dialog.directory(start).show();
             let _ = tx.send(picked);
         });
         self.dialog = Some((target, rx));

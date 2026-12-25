@@ -665,6 +665,21 @@ pub fn uninstall(checkout: &Path, models: bool) -> Result<Removed, String> {
 mod tests {
     use super::*;
 
+    /// Turns between the tests that start a program and those that lock a pack: a program being
+    /// started holds, until it runs, a copy of every file the test program has open, so a lock
+    /// another test let go of a moment before can still be held by it, and a test that locks the
+    /// same pack again finds a build "at work". The tests that lock go together; one that starts a
+    /// program goes alone.
+    static TURNS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+    fn locking() -> std::sync::RwLockReadGuard<'static, ()> {
+        TURNS.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn starting_a_program() -> std::sync::RwLockWriteGuard<'static, ()> {
+        TURNS.write().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn checkout(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sb4-manage-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -742,6 +757,7 @@ mod tests {
 
     #[test]
     fn what_a_pack_lacks_of_a_version_is_read_from_the_builders_count() {
+        let _turn = starting_a_program();
         assert_eq!(parse_missing("missing 165 of 3682 textures, 4.63 M texels, SB4P01\n"), Some((165, 4_630_000, "SB4P01".to_string())));
         assert_eq!(parse_missing("noise\nmissing 0 of 3553 textures, 0.00 M texels, SB4E01"), Some((0, 0, "SB4E01".to_string())));
         assert_eq!(parse_missing("error: no game files"), None);
@@ -799,6 +815,7 @@ mod tests {
 
     #[test]
     fn a_swap_cut_off_by_a_power_cut_is_finished_instead_of_offering_a_whole_build() {
+        let _turn = locking();
         let dir = checkout("swap");
         let pack = crate::pack_dir_in_checkout(&dir);
         let (next, old) = (crate::sibling(&pack, "next"), old_dir(&pack));
@@ -842,6 +859,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_secs(60));
             std::process::exit(9);
         }
+        let _turn = starting_a_program();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "manage::tests::a_builder_ends_when_its_input_is_closed", "--nocapture"])
             .env("SB4_HD_LEASH_CHILD", "1")
@@ -901,6 +919,7 @@ mod tests {
 
     #[test]
     fn taking_it_away_leaves_the_players_own_things_and_the_other_kits() {
+        let _turn = locking();
         let dir = checkout("uninstall");
         let pack = crate::pack_dir_in_checkout(&dir);
         finished_pack(&pack, 4, 8);
@@ -948,6 +967,7 @@ mod tests {
 
     #[test]
     fn a_link_is_taken_away_as_a_link_and_never_followed() {
+        let _turn = locking();
         let dir = checkout("link");
         let elsewhere = std::env::temp_dir().join(format!("sb4-manage-elsewhere-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&elsewhere);
@@ -989,6 +1009,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_file_held_open_is_left_and_counted_and_the_pack_stops_counting_at_once() {
+        let _turn = locking();
         use std::os::windows::fs::OpenOptionsExt;
         let dir = checkout("held");
         let pack = crate::pack_dir_in_checkout(&dir);
@@ -1008,6 +1029,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_file_the_game_is_reading_does_not_stop_the_removal() {
+        let _turn = locking();
         let dir = checkout("reading");
         let pack = crate::pack_dir_in_checkout(&dir);
         finished_pack(&pack, 3, 8);
@@ -1047,6 +1069,7 @@ mod tests {
     /// files in; the folder stays where it is, and a later sweep does not take them either.
     #[test]
     fn the_players_own_files_in_the_pack_folder_stay() {
+        let _turn = locking();
         let dir = checkout("own");
         let pack = crate::pack_dir_in_checkout(&dir);
         finished_pack(&pack, 3, 8);
@@ -1074,6 +1097,7 @@ mod tests {
     /// is no hindrance.
     #[test]
     fn read_only_files_and_long_paths_are_no_hindrance() {
+        let _turn = locking();
         let mut dir = checkout("long");
         for _ in 0..4 {
             dir = dir.join("a-folder-with-a-rather-long-name-to-pass-two-hundred-and-sixty-characters");
@@ -1100,6 +1124,7 @@ mod tests {
 
     #[test]
     fn a_build_at_work_is_not_taken_from_under() {
+        let _turn = locking();
         let dir = checkout("locked");
         let pack = crate::pack_dir_in_checkout(&dir);
         finished_pack(&pack, 2, 8);

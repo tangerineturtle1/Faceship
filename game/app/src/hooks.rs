@@ -7,12 +7,54 @@ use sb4_code::at;
 use sb4_hw::report::{self, GuestArgs};
 use sb4_hw::sched;
 use sb4_runtime::{Cpu, Ps};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 unsafe extern "Rust" {
     safe fn orig_fn_805b5af0(c: &mut Cpu);
     safe fn orig_fn_805b5cf0(c: &mut Cpu);
     safe fn orig_fn_80596440(c: &mut Cpu);
     safe fn orig_fn_803e26e0(c: &mut Cpu);
+    safe fn orig_fn_804d3df0(c: &mut Cpu);
+    safe fn orig_fn_804de190(c: &mut Cpu);
+}
+
+/// Whether a save file picked at the file select keeps the lives it was saved with (the
+/// settings' "keep lives"), which [`hle_lives_reset`] puts in effect.
+pub static KEEP_LIVES: AtomicBool = AtomicBool::new(true);
+
+/// Set while the file select's call of the routine that starts a loaded file runs: the reset of
+/// the lives it makes is the one let be. (Guest threads run one at a time.)
+static FILE_SELECT_LOADING: AtomicBool = AtomicBool::new(false);
+
+/// Where the file select's call of the routine that starts a loaded file returns to
+/// (`FileSelector::exeDemo`). Its other caller is the save after a Game Over.
+const FROM_FILE_SELECT: u32 = at(0x8025_1f04);
+
+/// The player's lives in the game's player status (`GameDataPlayerStatus`), a byte, and where the
+/// reset keeps the count it took, which the mail carrier reads to send 1-Ups to one who had 10 or
+/// more.
+const LIVES: u32 = 0x8;
+const LIVES_BEFORE_RESET: u32 = 0x14;
+
+/// The routine that starts a loaded save file: noted while the file select's call of it runs.
+#[unsafe(no_mangle)]
+pub fn hle_file_started(c: &mut Cpu) {
+    FILE_SELECT_LOADING.store(c.lr == FROM_FILE_SELECT, Ordering::Relaxed);
+    orig_fn_804d3df0(c);
+    FILE_SELECT_LOADING.store(false, Ordering::Relaxed);
+}
+
+/// The reset of the lives to 4 (given the player status): as the game has it, but for a file picked at
+/// the file select while lives are kept, which keeps its lives. No lives were taken from it, so
+/// none are made up for: the mail carrier is told of none.
+#[unsafe(no_mangle)]
+pub fn hle_lives_reset(c: &mut Cpu) {
+    if FILE_SELECT_LOADING.load(Ordering::Relaxed) && KEEP_LIVES.load(Ordering::Relaxed) {
+        eprintln!("[lives] the file keeps the {} lives it was saved with", c.mem.r8(c.r[3].wrapping_add(LIVES)));
+        c.mem.w32(c.r[3].wrapping_add(LIVES_BEFORE_RESET), 0);
+        return;
+    }
+    orig_fn_804de190(c);
 }
 
 /// The music and effects volumes of the settings, which [`hle_sound_mix`] puts in effect.

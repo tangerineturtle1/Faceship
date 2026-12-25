@@ -151,8 +151,21 @@ fn own_system_tag() -> String {
     if locale.as_deref().is_none_or(none) {
         return String::new();
     }
-    let language = std::env::var("LANGUAGE").ok().and_then(|v| v.split(':').next().filter(|s| !s.is_empty()).map(str::to_owned));
-    language.or(locale).unwrap_or_default()
+    let language = std::env::var("LANGUAGE").ok();
+    pick_from_language_list(language.as_deref(), locale)
+}
+
+/// `LANGUAGE` is a list in order of preference (`pt_BR:fr:en`), and gettext goes on down it to
+/// the first language it has words in: the first of them the settings know is taken, English
+/// included. With none of them known, the locale's.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn pick_from_language_list(language: Option<&str>, locale: Option<String>) -> String {
+    let known = |tag: &&str| {
+        let lang = tag.split(['-', '_', '.', '@']).next().unwrap_or("").to_ascii_lowercase();
+        lang == "en" || Language::for_tag(tag) != Language::English
+    };
+    let listed = language.into_iter().flat_map(|v| v.split(':')).filter(|s| !s.is_empty()).find(known).map(str::to_owned);
+    listed.or(locale).unwrap_or_default()
 }
 
 /// How fast the game's text appears in its talk balloons.
@@ -211,11 +224,15 @@ pub struct PlaySettings {
     pub text_speed: TextSpeed,
     /// Whether the player's Discord shows what they are playing (while the game runs).
     pub discord_status: bool,
+    /// Whether a save file picked at the file select keeps the lives it was saved with. The game
+    /// on the Wii puts them back to 4 at every load (and the mail carrier then sends a few
+    /// 1-Ups to one who had 10 or more); with this on, only a Game Over does.
+    pub keep_lives: bool,
 }
 
 impl Default for PlaySettings {
     fn default() -> Self {
-        PlaySettings { in_background: InBackground::default(), language: Language::default(), fast_forward_speed: 4, text_speed: TextSpeed::default(), discord_status: true }
+        PlaySettings { in_background: InBackground::default(), language: Language::default(), fast_forward_speed: 4, text_speed: TextSpeed::default(), discord_status: true, keep_lives: true }
     }
 }
 
@@ -262,6 +279,22 @@ impl<'de, T: std::str::FromStr> Deserialize<'de> for Bound<T> {
 mod tests {
     use super::*;
     use crate::Settings;
+
+    #[test]
+    fn the_first_known_language_of_the_list_is_taken() {
+        let pick = |language: Option<&str>, locale: Option<&str>| Language::for_tag(&pick_from_language_list(language, locale.map(str::to_owned)));
+        // Portuguese is not one of the settings': French, next on the list, is.
+        assert_eq!(pick(Some("pt_BR:fr:en"), Some("pt_BR.UTF-8")), Language::French);
+        // English is known too, and stops the walk where it comes first.
+        assert_eq!(pick(Some("en_GB:de"), Some("de_DE.UTF-8")), Language::English);
+        assert_eq!(pick(Some("es_MX"), Some("en_US.UTF-8")), Language::Spanish);
+        // Empty entries, an empty list and none known: the locale's.
+        assert_eq!(pick(Some("::it"), None), Language::Italian);
+        assert_eq!(pick(Some(""), Some("de_DE.UTF-8")), Language::German);
+        assert_eq!(pick(Some("pt:ru"), Some("it_IT.UTF-8")), Language::Italian);
+        assert_eq!(pick(None, Some("fr_CA.UTF-8")), Language::French);
+        assert_eq!(pick(None, None), Language::English);
+    }
 
     #[test]
     fn a_file_without_the_table_plays_as_before() {
@@ -325,6 +358,14 @@ mod tests {
             assert_eq!(speed.steps(), steps);
             assert!(read.to_toml().unwrap().contains(&format!("text_speed = \"{name}\"")));
         }
+    }
+
+    #[test]
+    fn lives_are_kept_unless_that_is_turned_off() {
+        assert!(Settings::from_toml("version = 2\n").unwrap().play.keep_lives);
+        let off = Settings::from_toml("[play]\nkeep_lives = false\n").unwrap();
+        assert!(!off.play.keep_lives);
+        assert!(off.to_toml().unwrap().contains("keep_lives = false"));
     }
 
     #[test]

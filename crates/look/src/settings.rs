@@ -1293,6 +1293,12 @@ impl Pages<'_> {
                         let display = &mut self.settings.display;
                         (display.width, display.height, display.refresh_rate) = modes[i];
                     }
+                    // Wayland lets no program change the screen's mode: SDL scales the picture of
+                    // the size chosen up to it, and the screen keeps the desktop's rate.
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    if sb4_sdl::video_driver() == "wayland" {
+                        rows.note(ui, cx, "On Wayland the screen keeps the desktop's own mode: the picture is scaled to it, at the desktop's refresh rate.", color::FAINT);
+                    }
                 }
                 // Borderless: the window is the monitor's size.
                 WindowMode::Borderless => {
@@ -3080,6 +3086,13 @@ fn screen_says(screen: Option<crate::hdr::Screen>) -> String {
         return match screen.and_then(|s| s.peak) {
             Some(peak) => format!("macOS says: the screen shows up to {:.1} times the white of its own windows now.", peak / crate::hdr::EDR_WHITE),
             None => "macOS did not say what this screen can show.".into(),
+        };
+    }
+    // (Linux: the screen's own EDID, which gives no white for the desktop's windows.)
+    if !cfg!(windows) {
+        return match screen {
+            Some(screen) => format!("The screen says: brightest {}, over the whole screen {}.", nits(screen.peak), nits(screen.full_frame)),
+            None => "The screen did not say what it can show.".into(),
         };
     }
     let Some(screen) = screen else {

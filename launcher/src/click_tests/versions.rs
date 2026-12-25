@@ -533,7 +533,8 @@ fn the_language_row_shows_the_languages_of_the_version_and_writes_nothing_over()
     // Automatic comes first, saying the language it comes to with this version.
     let automatic = format!("Automatic ({})", Region::NorthAmerica.language(Language::Automatic).label);
     assert!(texts(&mut h).contains(&automatic), "{automatic}");
-    // Europe has five: choosing German is kept.
+    // Europe has five, with Automatic too many to fit side by side: a list. Choosing German
+    // from it is kept.
     make_files_of(&h.game, Region::Europe);
     h.state.refresh_checks_now();
     assert_eq!(labels(&mut h), ["English", "Français", "Español", "Deutsch", "Italiano"]);

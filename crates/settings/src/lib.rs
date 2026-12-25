@@ -171,10 +171,12 @@ impl Settings {
         let base = std::env::var_os("APPDATA")
             .filter(|v| cfg!(windows) && !v.is_empty())
             .map(PathBuf::from)
+            // (A relative one is to be ignored, the XDG spec says: it would put the settings
+            // wherever the program happened to be started from.)
             .or_else(|| {
                 std::env::var_os("XDG_CONFIG_HOME")
-                    .filter(|v| !v.is_empty())
                     .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
             })
             .or_else(|| {
                 std::env::var_os("HOME")

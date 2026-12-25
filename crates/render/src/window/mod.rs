@@ -2752,8 +2752,9 @@ fn finish_create(
     settings.covers_monitor = !framed;
     settings.refresh_rate = refresh_rate;
     // HDR needs it on for the window's screen in Windows; "automatic" paper white is how
-    // bright Windows shows its own windows there. On Linux nothing says: the picture is HDR
-    // where the desktop offers it (see `gpu::pick_format`), at the settings' brightness.
+    // bright Windows shows its own windows there. On Linux nothing says whether HDR is on: the
+    // picture is HDR where the desktop offers it (see `gpu::pick_format`), with "automatic" max
+    // brightness the screen's own, where its EDID says.
     let screen = sb4_look::hdr::screen(device);
     settings.hdr = display.hdr || options.hdr_calibration;
     settings.scrgb = display.hdr_signal == sb4_settings::HdrSignal::ScRgb;

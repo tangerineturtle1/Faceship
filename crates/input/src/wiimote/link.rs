@@ -476,6 +476,31 @@ impl Lists {
     }
 }
 
+/// The start of what [`not_allowed`] says.
+#[cfg(target_os = "linux")]
+const NOT_ALLOWED: &str = "the system lets only its administrator use";
+
+/// Linux: why a remote SDL lists cannot be opened, where its device file (`/dev/hidraw*`) is one
+/// only the system's administrator may read and write, as it is by default on most
+/// distributions: a udev rule gives the remotes to whoever is at the computer. (USB adapters'
+/// and Bluetooth's names both end in the maker's and the remote's numbers: 057E, 0306 or 0330.)
+#[cfg(target_os = "linux")]
+fn not_allowed(path: &std::ffi::CStr) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    if !path.to_bytes().starts_with(b"/dev/hidraw") {
+        return None;
+    }
+    // (Opened and let go at once: a device file opened sends nothing to the remote.)
+    let file = std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+    let refused = std::fs::OpenOptions::new().read(true).write(true).open(file).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    refused.then(|| {
+        format!(
+            "{NOT_ALLOWED} {}. A udev rule lets you: put the line KERNEL==\"hidraw*\", KERNELS==\"*:057E:0306.*\", TAG+=\"uaccess\" (and the same with 0330 for the newer remote) in /etc/udev/rules.d/60-wii-remote.rules, then connect the remote again",
+            path.to_string_lossy()
+        )
+    })
+}
+
 fn run(shared: &Mutex<Shared>) {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut lists = Lists::new();
@@ -575,8 +600,25 @@ fn run(shared: &Mutex<Shared>) {
                         None => Err(String::from("it could not be opened: SDL is not there")),
                     },
                 };
+                // (Linux: a device only the system's administrator may use is said in the
+                // settings too, with what gives it to the player, until one is opened.)
+                #[cfg(target_os = "linux")]
+                let line = line.map_err(|why| match not_allowed(&device.path) {
+                    Some(said) => {
+                        lock(shared).problem = Some(said.clone());
+                        format!("{why}; {said}")
+                    }
+                    None => why,
+                });
                 match line {
                     Ok(line) => {
+                        #[cfg(target_os = "linux")]
+                        {
+                            let mut shared = lock(shared);
+                            if shared.problem.as_deref().is_some_and(|p| p.starts_with(NOT_ALLOWED)) {
+                                shared.problem = None;
+                            }
+                        }
                         lock(shared).sessions[slot] = Some(Session::new(slot, now));
                         open.push(Open { path: device.path.clone(), line, way, slot, read: false, unsent: false });
                     }
@@ -730,5 +772,20 @@ mod tests {
             read_before.absent("Windows error 995", now);
         }
         assert_eq!(read_before.way, Way::FIRST);
+    }
+
+    /// Linux: a device file only the administrator may open is told as that, with the rule
+    /// that gives it to the player; anything else is not.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_device_only_the_administrator_may_use_says_how_to_allow_it() {
+        assert_eq!(not_allowed(c"/dev/null"), None, "not a hidraw device");
+        assert_eq!(not_allowed(c"/dev/hidraw-none-such"), None, "not there is not refused");
+        // Where the system has hidraw devices this user may not open (as most do by default).
+        let refused = (0..16).map(|n| format!("/dev/hidraw{n}")).find(|p| std::fs::OpenOptions::new().read(true).write(true).open(p).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied));
+        if let Some(path) = refused {
+            let said = not_allowed(&std::ffi::CString::new(path.clone()).unwrap()).expect("refused");
+            assert!(said.starts_with(NOT_ALLOWED) && said.contains(&path) && said.contains("uaccess"), "{said}");
+        }
     }
 }

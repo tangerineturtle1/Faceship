@@ -9,6 +9,8 @@ pub mod app;
 pub mod app_files;
 pub mod audio;
 pub mod capture;
+#[cfg(not(target_os = "android"))]
+pub mod desktop;
 pub mod extract;
 pub mod framelog;
 pub mod gamebanana;

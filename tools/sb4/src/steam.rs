@@ -310,7 +310,9 @@ pub fn add_launcher(root: &Path) -> Result<String, String> {
     // puts beside the launcher.
     let png = release.join("sb4-launcher.png");
     let icon = if cfg!(windows) || !png.is_file() { launcher.clone() } else { png };
-    let updated = add(NAME, &launcher, &icon)?;
+    // Its pictures in the library, made from the launcher's icon (none when there is no icon yet).
+    let pictures = crate::tiles::launcher_icon(root);
+    let updated = add(NAME, &launcher, &icon, pictures.as_ref())?;
     Ok(format!("{NAME} added to Steam as a non-Steam game, for {updated} Steam user(s): Steam shows it when it starts"))
 }
 
@@ -320,9 +322,9 @@ pub const RUNNING: &str = "Steam is running, and it writes its own list of non-S
 /// The name the game has in Steam's library.
 pub const NAME: &str = "FaceShip";
 
-/// Adds the shortcut for every Steam user on this PC, in every Steam folder. Says how many were
-/// updated.
-fn add(name: &str, program: &Path, icon: &Path) -> Result<usize, String> {
+/// Adds the shortcut for every Steam user on this PC, in every Steam folder, with its pictures in
+/// the library when the launcher's icon is given. Says how many were updated.
+fn add(name: &str, program: &Path, icon: &Path, pictures: Option<&(Vec<u8>, u32)>) -> Result<usize, String> {
     let steams = steam_dirs();
     if steams.is_empty() {
         return Err("Steam was not found on this PC".into());
@@ -366,6 +368,13 @@ fn add(name: &str, program: &Path, icon: &Path) -> Result<usize, String> {
                 e.to_string()
             })
         })();
+        // A picture that cannot be written leaves the shortcut as it is: a plain tile.
+        if result.is_ok()
+            && let Some(pictures) = pictures
+            && let Err(e) = crate::tiles::write(&user.join("config"), app_id(name, program), pictures)
+        {
+            println!("note: the shortcut's pictures in Steam's library: {e}");
+        }
         match result {
             Ok(()) => updated += 1,
             Err(e) => {

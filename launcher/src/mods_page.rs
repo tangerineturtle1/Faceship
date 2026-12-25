@@ -190,9 +190,14 @@ fn open_link(url: &str) -> std::io::Result<()> {
     let program = "explorer";
     #[cfg(target_os = "macos")]
     let program = "open";
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let program = "xdg-open";
-    std::process::Command::new(program).arg(url).spawn().map(|_| ())
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        std::process::Command::new(program).arg(url).spawn().map(|_| ())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        crate::desktop::open(url.as_ref())
+    }
 }
 
 /// What an install says as it goes.
@@ -463,7 +468,8 @@ pub fn set_on(mods: &mut Vec<String>, name: &str, on: bool) {
 }
 
 /// Whether the mod in `folder` keeps a save of its own (a Riivolution `<savegame>`), which is in
-/// its folder.
+/// its folder. Its `riivolution` folder in any letter case, as the game finds it: a mod made on
+/// Windows may have `Riivolution`, which is another name on Linux.
 fn keeps_own_save(folder: &Path) -> bool {
     let files = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten();
     // (The folder's name in any case, as the game finds it.)

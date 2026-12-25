@@ -990,8 +990,11 @@ impl Reader {
             #[cfg(windows)]
             (c"SDL_JOYSTICK_THREAD", c"1"),
         ];
+        // (Linux: the window's event loop shares this SDL, and its waits for events are never cut
+        // to the gamepads' polling, nor its pumps made to bring the pads up to date under their
+        // lock: this thread does that itself, at each poll.)
         #[cfg(not(any(windows, target_os = "macos")))]
-        let hints = [(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"), (c"SDL_JOYSTICK_HIDAPI_WII", c"0")];
+        let hints = [(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"), (c"SDL_JOYSTICK_HIDAPI_WII", c"0"), (c"SDL_AUTO_UPDATE_JOYSTICKS", c"0")];
         for (name, value) in hints {
             unsafe { (api.set_hint)(name.as_ptr(), value.as_ptr()) };
         }

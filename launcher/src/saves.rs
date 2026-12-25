@@ -1427,9 +1427,18 @@ pub(crate) fn open_folder(path: &Path) -> io::Result<()> {
     let (program, path) = ("explorer", PathBuf::from(path.to_string_lossy().replace('/', "\\")));
     #[cfg(target_os = "macos")]
     let (program, path) = ("open", path.to_path_buf());
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let (program, path) = ("xdg-open", path.to_path_buf());
-    std::process::Command::new(program).arg(path).spawn().map(|_| ())
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        std::process::Command::new(program).arg(path).spawn().map(|_| ())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
+    {
+        crate::desktop::open(path.as_os_str())
+    }
+    #[cfg(target_os = "android")]
+    {
+        std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1837,20 +1846,15 @@ impl State {
         let language = self.settings.play.language;
         let say = move |text: &str| sb4_look::words::say_in(language, text);
         std::thread::spawn(move || {
-            let dialog = rfd::FileDialog::new();
+            use crate::desktop::FileAsk;
             let picked = match pick {
-                Pick::ImportFile => dialog
-                    .set_title(&say("Choose the save to import"))
-                    .add_filter(&say("Save files"), &["bin"])
-                    .add_filter("All files", &["*"])
-                    .pick_file(),
-                Pick::ImportFolder => dialog.set_title(&say("Choose the folder that holds the save")).pick_folder(),
-                Pick::ExportTo => dialog.set_title(&say("Export your save")).set_file_name(SAVE_FILE).save_file(),
-                Pick::SaveKey => dialog
-                    .set_title(&say("Choose the key file for a console's data.bin"))
-                    .add_filter(&say("Key files"), &["bin", "key", "txt"])
-                    .add_filter("All files", &["*"])
-                    .pick_file(),
+                Pick::ImportFile => FileAsk::file(&say("Choose the save to import")).filter(&say("Save files"), &["bin"]).filter("All files", &["*"]).show(),
+                Pick::ImportFolder => FileAsk::folder(&say("Choose the folder that holds the save")).show(),
+                Pick::ExportTo => FileAsk::save(&say("Export your save"), SAVE_FILE).show(),
+                Pick::SaveKey => FileAsk::file(&say("Choose the key file for a console's data.bin"))
+                    .filter(&say("Key files"), &["bin", "key", "txt"])
+                    .filter("All files", &["*"])
+                    .show(),
             };
             let _ = tx.send(Ok(picked));
         });
