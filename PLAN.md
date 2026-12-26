@@ -244,6 +244,14 @@ port widens the game by changing that one number rather than every projection:
   little to spare: the three screen-wipe models (galaxy, space and cloud wipes; `hook 80454010
   wipe_init`, once at start), the scenario select's sky (`hook 8048d650 scenario_sky`) and the
   heat-shimmer board, which the game re-scales every frame (`hook 80474780 shimmer_board`).
+- **The wipe with Mario's head.** A window pane (`WinMario` in `LayoutData/WipeMario.arc`) with
+  his head cut out of its texture, whose animation stops once a 16:9 picture is inside the head,
+  and which stays there, still drawn. The notch between his cap's peak and his nose ends some 411
+  units from the middle, against 406 for the edge at 16:9 and 541 at 21:9, so a wider picture kept
+  a black wedge at its right edge till the next wipe. `pane_matrix` draws the pane bigger, both
+  ways, by how much wider than 16:9 the picture is (`wipe_stretch`), and the head opens past any
+  picture. The round wipe (`WipeRing.arc`) opens to 925 units and is only grown for pictures wider
+  than 3.9; Bowser's face (`WipeKoopa.arc`) fades out as it opens.
 - **Renderer.** The framebuffer becomes a render target scaled separately across and down,
   so its picture has the shape and size the picture has on screen (times the internal
   resolution setting); framebuffer copies are scaled the same way; the picture is

@@ -44,7 +44,8 @@
 //! A few 3D models are framed to cover a 16:9 picture and no more: the sky on the prologue's
 //! story-book page, the galaxy and space screen wipes (only a 16:9 hexagon of them is solid),
 //! the scenario select's sky and the heat-shimmer board. They are widened in x to cover the
-//! wider picture.
+//! wider picture. The wipe with Mario's head cut out of it opens until a 16:9 picture is inside
+//! the head and no further; it is made bigger, both ways, so that it opens past a wider one.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -193,6 +194,12 @@ const ACTOR_SCALE_X: u32 = 0x2c;
 /// The screen wipes' models (clouds, galaxy, space), as fields of the wipes. Each is a model
 /// placed at the origin before the wipes' own camera.
 const WIPE_MODELS: [u32; 3] = [0x2c, 0x30, 0x34];
+/// The wipes that are layouts: the window pane with the hole in it, the pane it hangs from, and
+/// how wide a picture (an aspect ratio) is inside the hole at its widest, where the wipe stops and
+/// stays, still drawn. Mario's head clears 16:9 by a hair: past that the notch between his cap's
+/// peak and his nose is in the picture. The round one clears 3.9. (Bowser's face, at a death,
+/// fades out as it opens, and needs none of this.)
+const LAYOUT_WIPES: [(&[u8], &[u8], f32); 2] = [(b"WinMario", b"WipeMario", NATIVE_ASPECT as f32), (b"Ring", b"WipeRing", 3.9)];
 /// The scenario select layout's sky model (`ScenarioSelectSky`), as a field of the layout.
 const SCENARIO_SKY: u32 = 0x6c;
 /// The framebuffer's width, which the whole picture's width is drawn in.
@@ -228,6 +235,15 @@ pub fn hle_wipe_init(c: &mut Cpu) {
     for field in WIPE_MODELS {
         widen_model(mem, mem.r32(wipes + field), NATIVE_ASPECT as f32, 1.02);
     }
+}
+
+/// How much bigger to draw `pane` if it is a wipe with a hole in it ([`LAYOUT_WIPES`]), so that the
+/// hole opens past a picture `width` layout units wide; 1 for any other pane.
+fn wipe_stretch(mem: Mem, pane: u32, width: u32) -> f32 {
+    let wipe = LAYOUT_WIPES.iter().find(|(name, _, _)| named(mem, pane, name));
+    let Some(&(_, holder, covers)) = wipe else { return 1.0 };
+    let parent = mem.r32(pane + PANE_PARENT);
+    if parent != 0 && named(mem, parent, holder) { model_stretch(width, covers, 1.02) } else { 1.0 }
 }
 
 /// The scenario select's appearance. Its backdrop is a flat sky model before a camera of its
@@ -626,6 +642,13 @@ pub fn hle_pane_matrix(c: &mut Cpu) {
         if widen > 1.0 && backdrop_sized(mem, pane) && covers_16_9(drawn, widen) {
             narrow(mem, m, 0.0, backdrop_stretch(drawn, widen));
         }
+        // A wipe grows about its own middle, both ways, so the hole keeps its shape.
+        let grown = wipe_stretch(mem, pane, width);
+        if grown != 1.0 {
+            for i in [0, 1, 4, 5] {
+                mem.wf32(m + 4 * i, mem.rf32(m + 4 * i) * grown);
+            }
+        }
     } else if banner.is_some() {
         // Narrowed with its group.
     } else if mem.r32(pane) == TEXT_VTABLE {
@@ -785,6 +808,22 @@ mod tests {
         for aspect in [21.0 / 9.0, 64.0 / 27.0, 32.0 / 9.0] {
             assert!(1.83 * model_stretch(width(aspect), 1.83, 1.03) >= aspect);
         }
+    }
+
+    #[test]
+    fn a_wipe_opens_past_a_wider_picture() {
+        // Half the width of the picture inside each hole at its widest, in layout units: to the
+        // notch in Mario's head, and to the round wipe's rim at the picture's corners.
+        let round = (925.0f32 * 925.0 - 228.0 * 228.0).sqrt();
+        for (inside, (_, _, covers)) in [411.0, round].into_iter().zip(LAYOUT_WIPES) {
+            assert_eq!(model_stretch(NATIVE_WIDTH, covers, 1.02), 1.0);
+            for aspect in [21.0 / 9.0, 64.0 / 27.0, 32.0 / 9.0, 48.0 / 9.0] {
+                let width = layout_width(aspect);
+                assert!(inside * model_stretch(width, covers, 1.02) >= width as f32 / 2.0, "{covers} at {aspect}");
+            }
+        }
+        // The round wipe is wide enough already for 32:9.
+        assert_eq!(model_stretch(layout_width(32.0 / 9.0), LAYOUT_WIPES[1].2, 1.02), 1.0);
     }
 
     #[test]
