@@ -3461,7 +3461,8 @@ fn centred_on_eye(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) 
 /// Cosmic Cove's frozen pool, Mario's parts added faintly over it), which the light traced
 /// reflects for real. All ten a vertex may pick, and the one it takes unless it says (its
 /// blocks'): a model of its own drawn with a negative scale has its one matrix so, and what the
-/// draws before left in the others (and a skinned one, the same of its bones) are not.
+/// draws before left in the others (and a skinned one, the same of its bones) are not. (Nor is all
+/// that is turned so a reflection: see [`drawn_as_reflection`].)
 fn mirrored(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> bool {
     let det = |row: u32| {
         let m = |r: u32, c: u32| word_at(consts, blended, blocks.matrices + (row + r) * 4 + c).map(f32::from_bits).unwrap_or(0.0);
@@ -3469,6 +3470,18 @@ fn mirrored(blocks: &Blocks, consts: &[u32], blended: Option<&dyn Blend>) -> boo
     };
     let first = xf_word(blocks, consts, blended, 0x18).unwrap_or(0) & 63;
     det(first) < 0.0 && (0..10).all(|k| det(k * 3) < 0.0)
+}
+
+/// Whether a draw is of the kind the game's stand-in reflections are made of (see [`mirrored`]): the
+/// model's depth alone, neither colour nor alpha, and then its colour added over the ice. A model
+/// that is itself drawn mirrored is not: the game turns Mario inside out to have him slide down a
+/// wall, and kick off it, with the other hand, and draws him as ever, solid (hidden as a reflection,
+/// he was gone until he left the wall). Nor are the draws that leave his shape in the framebuffer's
+/// alpha for his shadow.
+fn drawn_as_reflection(state: &RenderState) -> bool {
+    let b = state.blend;
+    let (blended, color, alpha) = (b & 1 != 0, b >> 3 & 1 != 0, b >> 4 & 1 != 0);
+    if color { blended && b >> 11 & 1 == 0 && b >> 5 & 7 == 1 } else { !alpha }
 }
 
 /// Whether a draw is placed over the view, not in the world: the position matrix its vertices take
@@ -9982,11 +9995,11 @@ impl Renderer {
                 shapes[which] += 1;
                 continue;
             }
-            // (The game's stand-in reflections, blended or not, drawn with a mirrored camera:
-            // the light traced reflects the scene for real. Of the 3D scene alone: the
-            // interface's may be drawn flat with any matrix.)
+            // (The game's stand-in reflections, their depth and then their colour, drawn with a
+            // mirrored camera: the light traced reflects the scene for real. Of the 3D scene
+            // alone: the interface's may be drawn flat with any matrix.)
             let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
-            if xf_word(&b, consts, blended, 0x26) == Some(0) && *mirrored_blocks.entry((draw.blocks.matrices, draw.blocks.xf_regs)).or_insert_with(|| mirrored(&draw.blocks, consts, None)) {
+            if drawn_as_reflection(s) && xf_word(&b, consts, blended, 0x26) == Some(0) && *mirrored_blocks.entry((draw.blocks.matrices, draw.blocks.xf_regs)).or_insert_with(|| mirrored(&draw.blocks, consts, None)) {
                 left[7] += 1;
                 mirrors.push(i);
                 continue;
@@ -11957,6 +11970,31 @@ mod tests {
         };
         // The path's volumes and the darkening are no shadow: only the cut, and what follows it.
         assert_eq!(all(&draws), (vec![102, 103, 118], Some((51, true))));
+    }
+
+    #[test]
+    fn a_model_drawn_mirrored_is_not_taken_for_its_reflection() {
+        let reflection = |blend: u32, depth: u32| drawn_as_reflection(&RenderState { blend, depth, ..Default::default() });
+        // Mario under the ice of Cosmic Cove's pool: his depth, then his colour added.
+        assert!(reflection(0x1_0420, 0x1F));
+        assert!(reflection(0x1_0429, 0x17));
+        // Mario himself, mirrored as he slides down a wall: solid, as ever; and his shape left in the
+        // framebuffer's alpha for his shadow.
+        assert!(!reflection(0x3108, 0x17));
+        assert!(!reflection(0x1_00B0, 0xD));
+        // Nor a model mixed with what is behind it by its alpha.
+        assert!(!reflection(0x4A9, 0x17));
+        // His matrices are mirrored all the same: it is by how he is drawn that he is told apart.
+        let mut consts = vec![0u32; 0x100 + 0x58];
+        for k in 0..10 {
+            for (r, v) in [-1.0f32, 1.0, 1.0].iter().enumerate() {
+                consts[(k * 3 + r) * 4 + r] = v.to_bits();
+            }
+        }
+        let blocks = Blocks { matrices: 0, xf_regs: 0x100, ..Default::default() };
+        assert!(mirrored(&blocks, &consts, None));
+        consts[0] = 1.0f32.to_bits();
+        assert!(!mirrored(&blocks, &consts, None));
     }
 
     #[test]
