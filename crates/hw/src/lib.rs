@@ -223,7 +223,48 @@ fn raise_timer_resolution() {
     });
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+/// Linux: the sleeps are already exact (each thread of the game's asks for no slack, see
+/// [`start_thread`]). What Windows' and macOS' calls also do, keeping the processor from being
+/// slowed for power while the game runs, is asked of Feral's GameMode where it is installed
+/// (many distributions package it, and Steam's runtime passes it through): it puts the
+/// processor's governor to performance, and on some systems the GPU's clocks too, until the game
+/// ends. Its client library is loaded as its own header does, by name at run time, so a system
+/// without it goes on as before; inside a Flatpak the library asks through the desktop portal.
+#[cfg(target_os = "linux")]
+fn raise_timer_resolution() {
+    // (On a thread of its own: the request is a D-Bus call, which must not hold up the start.)
+    let _ = std::thread::Builder::new().name("gamemode".into()).spawn(|| {
+        // SAFETY: dlopen and dlsym with names that end in a zero; the function found is
+        // GameMode's `int real_gamemode_request_start(void)`, and the library is never closed:
+        // the daemon ends the mode when this process is gone.
+        unsafe {
+            let library = libc::dlopen(c"libgamemode.so.0".as_ptr(), libc::RTLD_NOW);
+            if library.is_null() {
+                return;
+            }
+            let start = libc::dlsym(library, c"real_gamemode_request_start".as_ptr());
+            if start.is_null() {
+                return;
+            }
+            let start: unsafe extern "C" fn() -> std::ffi::c_int = std::mem::transmute(start);
+            if start() == 0 {
+                eprintln!("[start] GameMode is on while the game runs");
+            } else {
+                let error = libc::dlsym(library, c"real_gamemode_error_string".as_ptr());
+                let why = if error.is_null() {
+                    String::new()
+                } else {
+                    let error: unsafe extern "C" fn() -> *const std::ffi::c_char = std::mem::transmute(error);
+                    let text = error();
+                    if text.is_null() { String::new() } else { format!(" ({})", std::ffi::CStr::from_ptr(text).to_string_lossy()) }
+                };
+                eprintln!("[start] GameMode is installed but did not start{why}");
+            }
+        }
+    });
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn raise_timer_resolution() {}
 
 /// What the timer thread and the threads that run the game's code do first: where the system

@@ -311,8 +311,14 @@ fn run() -> Result<(), String> {
     let what = match ran {
         Ok(ran) => {
             return ran.inspect_err(|why| {
-                if !attach_console() {
-                    rfd::MessageDialog::new().set_title(app::WINDOW_TITLE).set_level(rfd::MessageLevel::Error).set_description(why).show();
+                // On Linux the launcher started from the desktop's menu has no terminal either:
+                // what it prints goes to the system's log, if anywhere, so the box is shown then too.
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let unseen = !std::io::IsTerminal::is_terminal(&std::io::stderr());
+                #[cfg(any(windows, target_os = "macos"))]
+                let unseen = !attach_console();
+                if unseen {
+                    sb4_launcher::desktop::message(sb4_launcher::desktop::Level::Error, app::WINDOW_TITLE, why, sb4_launcher::desktop::Buttons::Ok);
                 }
             });
         }

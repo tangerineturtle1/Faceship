@@ -2,13 +2,15 @@
 //! for Riivolution (one with `riivolution/*.xml`) put in the mods folder as a mod of its own.
 //! After twoxy's `tools/mod/import.py` (github.com/adriadam10/twoxy, GPL-3.0).
 //!
-//! A zip is unpacked here. A 7z or rar archive is unpacked by a program of the system's that
-//! reads them: on Windows its own `tar` (libarchive's bsdtar, there since Windows 10's 2018
-//! update), else 7-Zip; on macOS its `tar` (bsdtar too), 7-Zip or unar from Homebrew; on Linux
-//! bsdtar, 7-Zip, unrar or unar, whichever is there. Such a program is watched as it goes (it is
-//! stopped past [`MAX_BYTES`], [`MAX_FILES`] or [`MAX_TIME`]) and what it unpacked is checked
-//! after: bsdtar and 7-Zip refuse names that leave the folder themselves, and a link is refused
-//! here, so that nothing of a mod points outside it.
+//! A zip or a 7z archive is unpacked here. A rar archive (or a 7z one in a way this does not
+//! read) is unpacked by a program of the system's that reads them: on Windows its own `tar`
+//! (libarchive's bsdtar, there since Windows 10's 2018 update), else 7-Zip; on macOS its `tar`
+//! (bsdtar too), 7-Zip or unar from Homebrew; on Linux bsdtar, 7-Zip, unrar or unar, whichever
+//! is there (none of them is on every Linux system, so 7z is read here too). Such a program is
+//! watched as it goes (it is stopped past [`MAX_BYTES`], [`MAX_FILES`] or [`MAX_TIME`]) and what
+//! it unpacked is checked after: bsdtar and 7-Zip refuse names that leave the folder themselves,
+//! and a link is refused here, so that nothing of a mod points outside it. Whatever unpacked it,
+//! the player can change and remove what was unpacked ([`make_writable`]).
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -129,15 +131,107 @@ pub fn unpack(archive: &Path, to: &Path) -> Result<(), String> {
     unpack_or_stop(archive, to, &|| false)
 }
 
-/// [`unpack`], stopped as soon as `stop` says so.
+/// [`unpack`], stopped as soon as `stop` says so. What was unpacked can be changed and removed
+/// by the player afterwards ([`make_writable`]).
 fn unpack_or_stop(archive: &Path, to: &Path, stop: &dyn Fn() -> bool) -> Result<(), String> {
-    match Format::of(archive) {
-        Some(Format::Zip) => unpack_zip(archive, to, stop),
-        Some(format) => match UNPACKER.get() {
-            Some(unpacker) => unpacker(archive, format, to, stop),
-            None => unpack_by_system(archive, format, to, stop),
+    // The app's own reader of 7z and rar, where it brings one (Android, which has no programs
+    // that read them).
+    let done = match (Format::of(archive), UNPACKER.get()) {
+        (Some(Format::Zip), _) => unpack_zip(archive, to, stop),
+        (Some(format), Some(unpacker)) => unpacker(archive, format, to, stop),
+        // A 7z archive here first; one in a way this does not read, by the system's programs.
+        (Some(Format::SevenZip), None) => match unpack_7z(archive, to, stop) {
+            Ok(()) => Ok(()),
+            Err(Failure::Program(why)) => {
+                eprintln!("[mods] {} is left to the system's programs: {why}", file_name(archive));
+                unpack_by_system(archive, Format::SevenZip, to, stop, vec![format!("here: {why}")])
+            }
+            Err(Failure::Archive(why)) => {
+                let _ = remove_tree(to).and_then(|()| std::fs::create_dir_all(to));
+                Err(format!("{} is refused: {why}", file_name(archive)))
+            }
+            Err(Failure::Disk(why)) => {
+                let _ = remove_tree(to).and_then(|()| std::fs::create_dir_all(to));
+                Err(why)
+            }
+            Err(Failure::Stopped) => {
+                let _ = remove_tree(to).and_then(|()| std::fs::create_dir_all(to));
+                Err(STOPPED.into())
+            }
         },
-        None => Err(format!("{} is not a zip, 7z or rar archive", file_name(archive))),
+        (Some(format), None) => unpack_by_system(archive, format, to, stop, Vec::new()),
+        (None, _) => Err(format!("{} is not a zip, 7z or rar archive", file_name(archive))),
+    };
+    make_writable(to);
+    done
+}
+
+/// The most memory the unpacking of a 7z archive here may take for its dictionary, in KiB: 1
+/// GiB, far past 7-Zip's Ultra level (64 MiB). One that needs more is left to the system's
+/// programs.
+const MAX_7Z_MEMORY_KB: usize = 1 << 20;
+
+/// Whether a 7z entry's attributes say it is a link: a Unix one (7-Zip keeps the Unix mode in
+/// the upper half, marked by 0x8000), or a Windows reparse point (a link or a junction).
+fn is_7z_link(entry: &sevenz_rust2::ArchiveEntry) -> bool {
+    let attributes = entry.windows_attributes();
+    entry.has_windows_attributes && ((attributes & 0x8000 != 0 && (attributes >> 16) & 0o170_000 == 0o120_000) || attributes & 0x400 != 0)
+}
+
+/// Unpacks the 7z `archive` into the empty folder `to` here, refusing names that leave it,
+/// links, and more than [`MAX_BYTES`] or [`MAX_FILES`]. [`Failure::Program`] for one it cannot
+/// read (a method it does not have, a password), which the system's programs may.
+fn unpack_7z(archive: &Path, to: &Path, stop: &dyn Fn() -> bool) -> Result<(), Failure> {
+    use sevenz_rust2::{ArchiveReader, Error, Password};
+    let file = std::fs::File::open(archive).map_err(|e| Failure::Program(e.to_string()))?;
+    let mut reader = ArchiveReader::new_with_memory_limit(std::io::BufReader::new(file), Password::empty(), MAX_7Z_MEMORY_KB)
+        .map_err(|e| Failure::Program(format!("{e:?}")))?;
+    let entries = &reader.archive().files;
+    if entries.len() > MAX_FILES {
+        return Err(Failure::Archive(format!("it holds {} files, more than a mod has", entries.len())));
+    }
+    // What the archive says it holds, before anything is written: the reader gives no entry
+    // more than its size says.
+    if entries.iter().map(|e| e.size()).fold(0u64, u64::saturating_add) > MAX_BYTES {
+        return Err(Failure::Archive(format!("it unpacks to more than {} GiB: not a mod", MAX_BYTES >> 30)));
+    }
+    if let Some(link) = entries.iter().find(|e| is_7z_link(e)) {
+        return Err(Failure::Archive(format!("it holds a link ({}): not a mod", link.name())));
+    }
+    // Why it stopped, where that was not the reading itself.
+    let mut failure: Option<Failure> = None;
+    let read = reader.for_each_entries(|entry, data| {
+        if stop() {
+            failure = Some(Failure::Stopped);
+            return Err(Error::Other("stopped".into()));
+        }
+        // (A folder named `.` is the folder unpacked into.)
+        if entry.is_anti_item() || (entry.is_directory() && entry.name().split(['/', '\\']).all(|part| part.is_empty() || part == ".")) {
+            return Ok(true);
+        }
+        let out = match sevenz_rust2::safe_join(to, entry.name()) {
+            Ok(out) => out,
+            Err(_) => {
+                failure = Some(Failure::Archive(format!("it holds a name that leaves its folder ({})", entry.name())));
+                return Err(Error::Other("a name that leaves the folder".into()));
+            }
+        };
+        let written = if entry.is_directory() {
+            std::fs::create_dir_all(&out)
+        } else {
+            out.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::File::create(&out)).and_then(|mut writer| std::io::copy(data, &mut writer).map(drop))
+        };
+        if let Err(e) = written {
+            // The disk (full, or not to be written to): no other program does better.
+            failure = Some(Failure::Disk(format!("{}: {e}", out.display())));
+            return Err(e.into());
+        }
+        Ok(true)
+    });
+    match (read, failure) {
+        (Ok(()), _) => Ok(()),
+        (Err(_), Some(failure)) => Err(failure),
+        (Err(e), None) => Err(Failure::Program(format!("{e:?}"))),
     }
 }
 
@@ -298,6 +392,8 @@ enum Failure {
     Program(String),
     /// What it unpacked is not a mod's (too much, too long, a link): no other is tried.
     Archive(String),
+    /// What it unpacked could not be written: no other is tried.
+    Disk(String),
     /// The player cancelled the install.
     Stopped,
 }
@@ -336,6 +432,23 @@ fn too_much(dir: &Path) -> Option<String> {
     }
 }
 
+/// The locale a program that unpacks is given, where the launcher's own is not UTF-8 (`var`
+/// reads the environment): none where it is. bsdtar, 7-Zip and unrar write a name that is not
+/// plain ASCII (a mod's Japanese or accented file names) in the locale's own characters, and in
+/// the C locale (no `LANG`: what a program started by Steam's game mode, by a service or in a
+/// container may have) they cannot, and leave the file out or fail. C.UTF-8 is in glibc from
+/// 2.35, and in Debian's and Fedora's before; where it is not, the program has the C locale, as
+/// it had. (Windows' tar writes names as Windows' own wide characters, whatever the locale.)
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn utf8_locale_for(var: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"].into_iter().find_map(|name| var(name).filter(|v| !v.is_empty()));
+    let utf8 = locale.is_some_and(|l| {
+        let l = l.to_ascii_lowercase();
+        l.contains("utf-8") || l.contains("utf8")
+    });
+    (!utf8).then_some("C.UTF-8")
+}
+
 /// Runs `command`, which unpacks into `to`, and watches it: it is stopped past [`MAX_TIME`], or
 /// once what it unpacked is [`too_much`].
 fn run_watched(mut command: Command, to: &Path, stop: &dyn Fn() -> bool) -> Result<(), Failure> {
@@ -345,6 +458,10 @@ fn run_watched(mut command: Command, to: &Path, stop: &dyn Fn() -> bool) -> Resu
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW: no console window over the launcher's.
         command.creation_flags(0x0800_0000);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(locale) = utf8_locale_for(&|name| std::env::var(name).ok()) {
+        command.env("LC_ALL", locale);
     }
     let mut child = command.spawn().map_err(|e| Failure::Program(e.to_string()))?;
     // What it says when it fails: read as it comes, so that it never waits on a full pipe.
@@ -394,22 +511,36 @@ fn run_watched(mut command: Command, to: &Path, stop: &dyn Fn() -> bool) -> Resu
     Err(Failure::Program(line.unwrap_or_else(|| format!("it stopped ({status})"))))
 }
 
-/// Unpacks the 7z or rar `archive` into the empty folder `to` with the first program of
-/// [`tools`] that can, and checks what it unpacked.
-fn unpack_by_system(archive: &Path, format: Format, to: &Path, stop: &dyn Fn() -> bool) -> Result<(), String> {
-    let name = file_name(archive);
-    let tools: Vec<Tool> = tools().into_iter().filter(|t| t.reads(format)).collect();
-    if tools.is_empty() {
-        return Err(format!(
-            "{name} is a {} archive, and nothing on this computer unpacks one: install 7-Zip, or unpack it yourself into the mods folder",
-            format.name()
-        ));
+/// What to do where nothing on this computer unpacks a 7z or rar archive: the programs that do
+/// and where they come from, by system.
+fn get_a_program() -> &'static str {
+    if cfg!(windows) {
+        "install 7-Zip (7-zip.org), or unpack it yourself into the mods folder"
+    } else if cfg!(target_os = "macos") {
+        "install 7-Zip or unar (from Homebrew: brew install sevenzip unar), or unpack it yourself into the mods folder"
+    } else if Path::new("/.flatpak-info").is_file() {
+        // (A Flatpak sees none of the system's programs, whatever is installed.)
+        "unpack it yourself into the mods folder (Open Mods Folder)"
+    } else {
+        "install bsdtar (its package is libarchive-tools on Debian and Ubuntu, bsdtar on Fedora and openSUSE, libarchive on Arch), unar or unrar from your system's packages, or unpack it yourself into the mods folder"
     }
+}
+
+/// Unpacks the 7z or rar `archive` into the empty folder `to` with the first program of
+/// [`tools`] that can, and checks what it unpacked. `failed`: why it could not be unpacked
+/// already, here.
+fn unpack_by_system(archive: &Path, format: Format, to: &Path, stop: &dyn Fn() -> bool, mut failed: Vec<String>) -> Result<(), String> {
+    let name = file_name(archive);
     let empty = || {
-        let _ = std::fs::remove_dir_all(to);
+        remove_tree(to).map_err(|e| format!("{}: {e}", to.display()))?;
         std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))
     };
-    let mut failed = Vec::new();
+    let tools: Vec<Tool> = tools().into_iter().filter(|t| t.reads(format)).collect();
+    if tools.is_empty() {
+        empty()?;
+        let why = if failed.is_empty() { String::new() } else { format!(" ({})", failed.join("; ")) };
+        return Err(format!("{name} is a {} archive that nothing on this computer unpacks{why}: {}", format.name(), get_a_program()));
+    }
     for tool in &tools {
         // Each program starts from an empty folder.
         empty()?;
@@ -421,6 +552,10 @@ fn unpack_by_system(archive: &Path, format: Format, to: &Path, stop: &dyn Fn() -
                 empty()?;
                 return Err(format!("{name} is refused: {why}"));
             }
+            Err(Failure::Disk(why)) => {
+                empty()?;
+                return Err(why);
+            }
             Err(Failure::Stopped) => {
                 empty()?;
                 return Err(STOPPED.into());
@@ -431,30 +566,127 @@ fn unpack_by_system(archive: &Path, format: Format, to: &Path, stop: &dyn Fn() -
     Err(format!("{name} could not be unpacked ({})", failed.join("; ")))
 }
 
-/// Makes every file and folder in `dir` (and `dir`) writable by its owner; links are left as
-/// they are, and not followed.
-fn make_writable_within(dir: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    if meta.permissions().readonly() {
-        let mut permissions = meta.permissions();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            permissions.set_mode(permissions.mode() | if meta.is_dir() { 0o700 } else { 0o200 });
+/// Lets the player change and remove everything under `dir` (links are not followed). An archive
+/// made on Windows can mark a folder read-only, which Windows takes no note of, and the programs
+/// that unpack it elsewhere (bsdtar, the first tried, on Linux and macOS) make the folder so: a
+/// folder that cannot be written to can be neither moved into the mods folder (moving a folder
+/// into another changes it, on Linux and macOS) nor removed, and on Windows a read-only file is
+/// not removed.
+fn make_writable(dir: &Path) {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        // The folder first: one that cannot be read cannot be gone through.
+        let_owner_write(&dir, true);
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => stack.push(entry.path()),
+                Ok(kind) if kind.is_file() => let_owner_write(&entry.path(), false),
+                _ => {}
+            }
         }
-        #[cfg(not(unix))]
+    }
+}
+
+/// Lets the owner read and write `path`, and go through it if it is a folder.
+#[cfg(unix)]
+fn let_owner_write(path: &Path, folder: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+    let mode = meta.permissions().mode() & 0o7777;
+    let wanted = mode | if folder { 0o700 } else { 0o600 };
+    if wanted != mode {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted));
+    }
+}
+
+/// Takes the read-only mark off `path`.
+#[cfg(not(unix))]
+fn let_owner_write(path: &Path, _folder: bool) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+    let mut permissions = meta.permissions();
+    if permissions.readonly() {
+        // (On Windows this is the read-only attribute alone, not who may write.)
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
-        let _ = std::fs::set_permissions(dir, permissions);
+        let _ = std::fs::set_permissions(path, permissions);
     }
-    if meta.is_dir() {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            make_writable_within(&entry.path());
+}
+
+/// Removes the folder `path` and all it holds, also what an archive made read-only; nothing
+/// there is no error.
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => {
+            make_writable(path);
+            std::fs::remove_dir_all(path)
+        }
+        done => done,
+    }
+}
+
+/// The first folder of each path from the SD card's top (`/Mod/files`: `Mod`) that a
+/// Riivolution XML's `external` and `root` attributes give, in lower case.
+fn top_folders_named(xml: &str) -> Vec<String> {
+    let mut tops = Vec::new();
+    for attribute in ["external=\"", "root=\""] {
+        let mut rest = xml;
+        while let Some(at) = rest.find(attribute) {
+            rest = &rest[at + attribute.len()..];
+            let value = rest.split('"').next().unwrap_or("");
+            if let Some(top) = value.strip_prefix('/').and_then(|v| v.split('/').next()).filter(|t| !t.is_empty() && !t.contains('{')) {
+                let top = top.to_lowercase();
+                if !tops.contains(&top) {
+                    tops.push(top);
+                }
+            }
         }
     }
+    tops
+}
+
+/// For a mod whose Riivolution XML is not in a `riivolution` folder (its author has the player
+/// put it there on the SD card, and the folder it names at the card's top): puts each such XML
+/// in a `riivolution` folder made at the top of the card the mod is laid out as, the folder
+/// that has the first folder its paths name (else the archive's top). Whether one was put so.
+fn put_loose_xml_in_place(top: &Path) -> bool {
+    let mut found = Vec::new();
+    let mut stack = vec![(top.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() && depth < 3 && !entry.file_name().to_string_lossy().starts_with('.') && entry.file_name() != "__MACOSX" {
+                stack.push((path, depth + 1));
+            } else if kind.is_file()
+                && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))
+                && entry.metadata().is_ok_and(|m| m.len() < 4 << 20)
+                && let Ok(text) = std::fs::read_to_string(&path).map(|t| t.to_ascii_lowercase())
+                && text.contains("<wiidisc")
+            {
+                found.push((path, top_folders_named(&text)));
+            }
+        }
+    }
+    found.sort();
+    let mut put = false;
+    for (xml, tops) in found {
+        // From the XML's own folder up to the archive's top: the first with one of the folders
+        // its paths name.
+        let has_top = |dir: &Path| {
+            std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| tops.contains(&e.file_name().to_string_lossy().to_lowercase()) && e.path().is_dir())
+        };
+        let mut card = xml.parent().map(Path::to_path_buf).unwrap_or_else(|| top.to_path_buf());
+        while card != top && !has_top(&card) {
+            card = card.parent().map(Path::to_path_buf).unwrap_or_else(|| top.to_path_buf());
+        }
+        let folder = card.join("riivolution");
+        let Some(name) = xml.file_name() else { continue };
+        if std::fs::create_dir_all(&folder).is_ok() && !folder.join(name).exists() && std::fs::rename(&xml, folder.join(name)).is_ok() {
+            put = true;
+        }
+    }
+    put
 }
 
 /// A folder name for a mod: letters, digits, spaces, `-`, `_` and `.`, not starting with `.`.
@@ -476,7 +708,7 @@ pub fn install(archive: &Path, name: &str, mods_dir: &Path) -> Result<Vec<String
 /// in the mods folder (which is all at once): a stopped install leaves nothing there.
 pub fn install_or_stop(archive: &Path, name: &str, mods_dir: &Path, stop: &dyn Fn() -> bool) -> Result<Vec<String>, String> {
     let staging = mods_dir.join(format!(".unpacking-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = remove_tree(&staging);
     // What a launcher closed in the middle of an install left.
     remove_stale(mods_dir, |name| name.starts_with(".unpacking-"), SystemTime::now());
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
@@ -485,10 +717,10 @@ pub fn install_or_stop(archive: &Path, name: &str, mods_dir: &Path, stop: &dyn F
         if stop() {
             return Err(STOPPED.into());
         }
-        // What an archive made on Windows marked read-only (a Linux unpacker keeps it so): the
-        // mod's files are the player's to change, and a mod's own save is written among them.
-        make_writable_within(&staging);
-        let roots = riivolution_roots(&staging);
+        let mut roots = riivolution_roots(&staging);
+        if roots.is_empty() && put_loose_xml_in_place(&staging) {
+            roots = riivolution_roots(&staging);
+        }
         if roots.is_empty() {
             return Err(
                 "it has no riivolution folder with an XML file in it, so it is not a Riivolution mod: see its page on GameBanana for how it is used".to_string()
@@ -507,7 +739,7 @@ pub fn install_or_stop(archive: &Path, name: &str, mods_dir: &Path, stop: &dyn F
             if let Err(e) = rename_soon(root, &mods_dir.join(&folder)) {
                 // All of the archive or none of it: what was moved already goes again.
                 for moved in &made {
-                    let _ = std::fs::remove_dir_all(mods_dir.join(moved));
+                    let _ = remove_tree(&mods_dir.join(moved));
                 }
                 return Err(format!("{}: {e}", mods_dir.join(&folder).display()));
             }
@@ -515,7 +747,7 @@ pub fn install_or_stop(archive: &Path, name: &str, mods_dir: &Path, stop: &dyn F
         }
         Ok(made)
     })();
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = remove_tree(&staging);
     result
 }
 
@@ -535,7 +767,7 @@ pub fn remove_stale(dir: &Path, wanted: impl Fn(&str) -> bool, now: SystemTime) 
             continue;
         }
         let path = entry.path();
-        let gone = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        let gone = if entry.file_type().is_ok_and(|t| t.is_dir()) { remove_tree(&path) } else { std::fs::remove_file(&path) };
         match gone {
             Ok(()) => eprintln!("[mods] removed {}, left by an install that did not finish", path.display()),
             Err(e) => eprintln!("[mods] {} could not be removed: {e}", path.display()),
@@ -562,6 +794,36 @@ pub(crate) fn rename_soon(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
 }
+
+/// A 7z archive (LZMA2) made by 7-Zip for the tests: `Mod/riivolution/mod.xml` (`<wiidisc/>`)
+/// and `Mod/files/a.arc` (`a`), with `Mod/files` marked read-only, as archives made on Windows
+/// can have a folder.
+#[cfg(test)]
+pub(crate) const TEST_7Z: [u8; 209] = [
+    0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04, 0x2c, 0x12, 0xe8, 0x6c, 0x8f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xaa, 0xb4, 0xd2, 0x67, 0x01, 0x00, 0x0a, 0x61, 0x3c, 0x77, 0x69, 0x69, 0x64, 0x69, 0x73, 0x63, 0x2f, 0x3e, 0x00, 0x00,
+    0x00, 0x81, 0x33, 0x07, 0xae, 0x0f, 0xce, 0xdd, 0x07, 0x61, 0x09, 0x2a, 0xae, 0xd3, 0xaa, 0x85, 0x26, 0x28, 0x18, 0xa7, 0xdf, 0x01, 0x2f, 0x4e,
+    0x30, 0x7a, 0x72, 0xeb, 0x31, 0x4f, 0x2f, 0x3c, 0x1c, 0xbd, 0x22, 0x1d, 0xe9, 0x60, 0x0e, 0xd5, 0x96, 0xb6, 0x27, 0x44, 0x8f, 0x8d, 0xed, 0x84,
+    0x0d, 0x65, 0xe7, 0x03, 0xe5, 0xb2, 0x3d, 0x8c, 0xf8, 0x10, 0xfa, 0xc2, 0x35, 0x63, 0x13, 0xb9, 0x52, 0x70, 0xa5, 0x2d, 0xa4, 0x06, 0xb2, 0xc7,
+    0x5d, 0xde, 0x8b, 0xa8, 0x92, 0xb5, 0xea, 0x89, 0x5c, 0xb2, 0x89, 0x30, 0x4a, 0xdf, 0x0b, 0x15, 0x4a, 0x58, 0x47, 0x34, 0xc6, 0x81, 0xd5, 0xd2,
+    0x0e, 0x80, 0xa5, 0xc1, 0xa7, 0xe1, 0x1e, 0x75, 0x63, 0x64, 0x3e, 0xdc, 0xe6, 0xd1, 0xd9, 0x62, 0xc4, 0x80, 0x0d, 0xe9, 0xcf, 0x4f, 0x1d, 0xa7,
+    0x2f, 0xc9, 0x39, 0x8c, 0x00, 0x00, 0x00, 0x17, 0x06, 0x0f, 0x01, 0x09, 0x80, 0x80, 0x00, 0x07, 0x0b, 0x01, 0x00, 0x01, 0x23, 0x03, 0x01, 0x01,
+    0x05, 0x5d, 0x00, 0x10, 0x00, 0x00, 0x0c, 0x80, 0xd6, 0x0a, 0x01, 0xea, 0x90, 0xfb, 0xa1, 0x00, 0x00,
+];
+
+/// A 7z archive with `Mod/riivolution/mod.xml` and `Mod/passwd`, a link to `/etc/passwd`.
+#[cfg(test)]
+const TEST_7Z_LINK: [u8; 205] = [
+    0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04, 0x27, 0x2c, 0xba, 0x49, 0x8c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xcb, 0x52, 0x7d, 0x79, 0x01, 0x00, 0x14, 0x2f, 0x65, 0x74, 0x63, 0x2f, 0x70, 0x61, 0x73, 0x73, 0x77, 0x64, 0x3c, 0x77,
+    0x69, 0x69, 0x64, 0x69, 0x73, 0x63, 0x2f, 0x3e, 0x00, 0x00, 0x00, 0x81, 0x33, 0x07, 0xae, 0x0f, 0xcf, 0x92, 0x6e, 0x60, 0x0f, 0xeb, 0xea, 0x9c,
+    0xbf, 0x36, 0x3d, 0xfe, 0x71, 0xca, 0x51, 0xf2, 0x01, 0xb6, 0xd9, 0x63, 0x1c, 0x53, 0xda, 0xcb, 0x10, 0xf3, 0xc7, 0xa2, 0xd1, 0xd1, 0x4d, 0x1e,
+    0x6d, 0x8e, 0x9b, 0x97, 0xab, 0xbf, 0xae, 0xe8, 0x3f, 0xea, 0x5d, 0x43, 0xdb, 0x66, 0xa6, 0xb3, 0x81, 0x50, 0xf0, 0xe8, 0x33, 0xd0, 0xc7, 0xd3,
+    0xd1, 0x61, 0x47, 0xc3, 0x82, 0x85, 0x70, 0xac, 0x59, 0xa3, 0xd2, 0x16, 0xb2, 0xb1, 0xb0, 0x65, 0x12, 0x4d, 0x39, 0x36, 0x0f, 0xfc, 0xc2, 0x0c,
+    0x65, 0xbc, 0xe0, 0x3d, 0x7a, 0x3c, 0x37, 0x7c, 0x9e, 0xd3, 0xfd, 0x0e, 0xd9, 0xe2, 0x5d, 0xe7, 0x0c, 0xcd, 0x53, 0xda, 0x58, 0x2a, 0x07, 0x8e,
+    0x74, 0x00, 0x00, 0x00, 0x17, 0x06, 0x19, 0x01, 0x09, 0x73, 0x00, 0x07, 0x0b, 0x01, 0x00, 0x01, 0x23, 0x03, 0x01, 0x01, 0x05, 0x5d, 0x00, 0x10,
+    0x00, 0x00, 0x0c, 0x80, 0xb6, 0x0a, 0x01, 0x65, 0x42, 0x87, 0xef, 0x00, 0x00,
+];
 
 /// A rar archive (RAR 4, stored) made by hand for the tests: `Mod/riivolution/mod.xml`
 /// (`<wiidisc/>`) and `Mod/files/a.arc` (`a`). Nothing here writes rar archives.
@@ -729,6 +991,147 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A 7z mod is installed whatever programs the system has: it is unpacked here, and a
+    /// folder the archive marks read-only can be written to and removed afterwards.
+    #[test]
+    fn a_7z_mod_is_installed_without_the_systems_programs() {
+        let dir = scratch("7z-here");
+        let archive = dir.join("garden.7z");
+        std::fs::write(&archive, TEST_7Z).unwrap();
+        assert!(unpack_7z(&archive, &dir.join("out"), &|| false).is_ok());
+        assert_eq!(std::fs::read(dir.join("out/Mod/files/a.arc")).unwrap(), b"a");
+        assert_eq!(install(&archive, "Garden", &dir.join("mods")).unwrap(), vec!["Garden"]);
+        assert_eq!(std::fs::read(dir.join("mods/Garden/riivolution/mod.xml")).unwrap(), b"<wiidisc/>");
+        assert!(!std::fs::metadata(dir.join("mods/Garden/files")).unwrap().permissions().readonly());
+        // Nothing left of the unpacking, and the mod can be removed.
+        assert_eq!(std::fs::read_dir(dir.join("mods")).unwrap().count(), 1);
+        remove_tree(&dir.join("mods/Garden")).unwrap();
+
+        // A link is refused, and nothing is left of it.
+        let link = dir.join("link.7z");
+        std::fs::write(&link, TEST_7Z_LINK).unwrap();
+        assert!(install(&link, "Link", &dir.join("mods")).unwrap_err().contains("link"));
+        assert_eq!(std::fs::read_dir(dir.join("mods")).unwrap().count(), 0);
+        // Stopped, it says so.
+        assert!(matches!(unpack_7z(&archive, &dir.join("stopped"), &|| true), Err(Failure::Stopped)));
+        let _ = remove_tree(&dir);
+    }
+
+    /// Where the system's bsdtar is (the first program tried on Linux and macOS), the read-only
+    /// folder it makes of one an archive marks so is made writable, so that the mod can be put in
+    /// the mods folder and removed.
+    #[test]
+    fn a_folder_an_archive_marks_read_only_is_made_writable() {
+        let dir = scratch("read-only-archive");
+        let archive = dir.join("garden.7z");
+        std::fs::write(&archive, TEST_7Z).unwrap();
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        if tools().iter().any(|t| matches!(t, Tool::Bsdtar(_))) {
+            unpack_by_system(&archive, Format::SevenZip, &out, &|| false, Vec::new()).unwrap();
+        } else {
+            std::fs::create_dir_all(out.join("Mod/files")).unwrap();
+            std::fs::write(out.join("Mod/files/a.arc"), b"a").unwrap();
+            let mut read_only = std::fs::metadata(out.join("Mod/files")).unwrap().permissions();
+            read_only.set_readonly(true);
+            std::fs::set_permissions(out.join("Mod/files"), read_only).unwrap();
+        }
+        let mut read_only = std::fs::metadata(out.join("Mod/files/a.arc")).unwrap().permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(out.join("Mod/files/a.arc"), read_only).unwrap();
+        make_writable(&out);
+        assert!(!std::fs::metadata(out.join("Mod/files")).unwrap().permissions().readonly());
+        assert!(!std::fs::metadata(out.join("Mod/files/a.arc")).unwrap().permissions().readonly());
+        // Moved into another folder, as an install does, and removed.
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        std::fs::rename(out.join("Mod/files"), dir.join("mods/files")).unwrap();
+        remove_tree(&dir.join("mods")).unwrap();
+        assert!(!dir.join("mods").exists());
+        let _ = remove_tree(&dir);
+    }
+
+    /// A folder that cannot be written to is removed all the same (what an unpacking program
+    /// that was stopped left).
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_written_to_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("locked");
+        let locked = dir.join(".unpacking-1/Mod/files");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("a.arc"), b"a").unwrap();
+        for (path, mode) in [(locked.join("a.arc"), 0o000), (locked.clone(), 0o500), (dir.join(".unpacking-1/Mod"), 0o000)] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        remove_tree(&dir.join(".unpacking-1")).unwrap();
+        assert!(!dir.join(".unpacking-1").exists());
+        // Nothing there is no error.
+        remove_tree(&dir.join(".unpacking-1")).unwrap();
+        let _ = remove_tree(&dir);
+    }
+
+    /// A mod whose XML is beside its files, not in a `riivolution` folder (its author has the
+    /// player put it there): it is put there, at the top of the card its paths are from.
+    #[test]
+    fn a_mod_with_its_xml_beside_its_files_is_installed() {
+        let dir = scratch("loose-xml");
+        let xml = br#"<wiidisc version="1"><patch id="p"><folder external="/Blink Block/StageData" disc="/StageData" create="true" /></patch></wiidisc>"#;
+        // The XML in the mod's own folder, or beside it.
+        for (name, files) in [
+            ("inside", [("Blink Block/blink.xml", &xml[..]), ("Blink Block/StageData/a.arc", b"a")]),
+            ("beside", [("Wrapper/blink.xml", &xml[..]), ("Wrapper/Blink Block/StageData/a.arc", b"a")]),
+        ] {
+            let archive = dir.join(format!("{name}.zip"));
+            zip_with(&archive, &files);
+            assert_eq!(install(&archive, name, &dir.join("mods")).unwrap(), vec![name.to_string()]);
+            assert!(dir.join("mods").join(name).join("riivolution/blink.xml").is_file(), "{name}");
+            assert!(dir.join("mods").join(name).join("Blink Block/StageData/a.arc").is_file(), "{name}");
+        }
+        assert_eq!(top_folders_named(r#"<file external="/Mod/a" /><patch root="/Other"><file external="rel/b" /></patch><file external="/{$x}/c" />"#), ["mod", "other"]);
+        // An XML that is not Riivolution's is no mod.
+        let other = dir.join("other.zip");
+        zip_with(&other, &[("Config/a.xml", b"<config/>")]);
+        assert!(install(&other, "other", &dir.join("mods")).is_err());
+        let _ = remove_tree(&dir);
+    }
+
+    #[test]
+    fn a_program_that_unpacks_is_given_a_utf8_locale_where_there_is_none() {
+        let with = |vars: &'static [(&'static str, &'static str)]| utf8_locale_for(&move |name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()));
+        assert_eq!(with(&[]), Some("C.UTF-8"));
+        assert_eq!(with(&[("LANG", "C")]), Some("C.UTF-8"));
+        assert_eq!(with(&[("LANG", "fr_FR.UTF-8")]), None);
+        assert_eq!(with(&[("LANG", "es_ES.utf8")]), None);
+        // LC_ALL is what counts where it is set.
+        assert_eq!(with(&[("LC_ALL", "POSIX"), ("LANG", "en_US.UTF-8")]), Some("C.UTF-8"));
+        assert_eq!(with(&[("LC_ALL", ""), ("LC_CTYPE", "de_DE.UTF-8")]), None);
+    }
+
+    /// A rar or 7z mod with names that are not plain ASCII is unpacked whole by the system's
+    /// bsdtar where the launcher has the C locale.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn names_that_are_not_ascii_are_unpacked_whatever_the_locale() {
+        let Some(Tool::Bsdtar(tar)) = tools().into_iter().find(|t| matches!(t, Tool::Bsdtar(_))) else {
+            eprintln!("no bsdtar here: not tried");
+            return;
+        };
+        let dir = scratch("names");
+        std::fs::create_dir_all(dir.join("source/Mod/riivolution")).unwrap();
+        std::fs::write(dir.join("source/Mod/riivolution/マリオ é.xml"), "<wiidisc/>").unwrap();
+        let archive = dir.join("names.7z");
+        let made = Command::new(&tar).env("LC_ALL", "C.UTF-8").arg("--format").arg("7zip").arg("-c").arg("-f").arg(&archive).arg("-C").arg(dir.join("source")).arg("Mod").status().unwrap();
+        assert!(made.success());
+        let mut command = Tool::Bsdtar(tar).command(&archive, &dir.join("out"));
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        // A launcher with the C locale gives the program the locale `utf8_locale_for` says.
+        let locale = utf8_locale_for(&|name| (name == "LANG").then(|| "C".to_string())).unwrap();
+        command.env("LANG", "C").env("LC_ALL", locale);
+        assert!(run_watched(command, &dir.join("out"), &|| false).is_ok());
+        assert!(dir.join("out/Mod/riivolution/マリオ é.xml").is_file());
+        let _ = remove_tree(&dir);
+    }
+
     #[test]
     fn what_an_archive_left_read_only_is_made_writable() {
         let dir = scratch("read-only");
@@ -741,7 +1144,7 @@ mod tests {
             p.set_readonly(true);
             std::fs::set_permissions(path, p).unwrap();
         }
-        make_writable_within(&dir);
+        make_writable(&dir);
         assert!(!std::fs::metadata(&file).unwrap().permissions().readonly());
         assert!(!std::fs::metadata(&save).unwrap().permissions().readonly());
         std::fs::write(save.join("new.bin"), b"made").unwrap();

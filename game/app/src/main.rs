@@ -1123,6 +1123,7 @@ impl sb4_render::MenuHost for MenuHost {
         if after.play.discord_status != before.play.discord_status {
             presence::set_enabled(after.play.discord_status);
         }
+        hooks::KEEP_LIVES.store(after.play.keep_lives, std::sync::atomic::Ordering::Relaxed);
         // The game's own mix of its music and its effects.
         let mix = |s: &sb4_settings::Settings| (s.audio.music_volume, s.audio.effects_volume);
         if mix(after) != mix(before) {
@@ -1883,6 +1884,9 @@ fn main() -> ExitCode {
     sb4_hw::diag::milestone("texture packs read");
     // What starting the game takes, once the window's shape is known (see `Start`).
     let hud_at_edges = settings.display.hud == sb4_settings::HudPlacement::Edges;
+    // A scripted run (a replay, a test) plays as the Wii does, whatever the settings say: what it
+    // was recorded with or checks for does not depend on them.
+    hooks::KEEP_LIVES.store(settings.play.keep_lives && !options.scripted() && options.replay.is_none(), std::sync::atomic::Ordering::Relaxed);
     if options.replay.is_none() && !options.headless {
         presence::start(disc.join("files"), region.language(settings.play.language), settings.play.discord_status);
     }

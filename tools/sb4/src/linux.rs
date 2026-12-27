@@ -39,6 +39,9 @@ pub enum Want {
     /// A Vulkan driver for the graphics card (the loader alone draws nothing).
     Driver,
     Sdl,
+    /// libdecor, which draws the title bar of SDL's windows where the desktop leaves that to
+    /// the program (GNOME on Wayland). Only added where other packages are installed anyway.
+    Decor,
 }
 
 impl Want {
@@ -47,6 +50,7 @@ impl Want {
             Want::Vulkan => "the Vulkan loader",
             Want::Driver => "a Vulkan graphics driver",
             Want::Sdl => "SDL 3",
+            Want::Decor => "libdecor for the game window's title bar",
         }
     }
 }
@@ -67,6 +71,11 @@ pub struct Facts {
     /// [`arch_vulkan_drivers`]).
     pub arch_drivers: Vec<&'static str>,
     pub sdl: bool,
+    /// libdecor (`libdecor-0.so.0`) loads: without it, SDL's windows have no title bar on
+    /// desktops that draw none for a program on Wayland (GNOME's).
+    pub decor: bool,
+    /// The desktop session is a Wayland one.
+    pub wayland: bool,
     pub manager: Option<Manager>,
     pub elevate: Option<Elevate>,
     /// FaceShip has a toolchain and an SDL download for this processor.
@@ -121,6 +130,8 @@ pub fn packages(manager: Manager, want: Want) -> &'static [&'static str] {
         (Manager::Dnf, Want::Sdl) => &["SDL3"],
         (Manager::Pacman, Want::Vulkan) => &["vulkan-icd-loader"],
         (Manager::Pacman, Want::Sdl) => &["sdl3"],
+        (Manager::Apt, Want::Decor) => &["libdecor-0-0"],
+        (Manager::Dnf | Manager::Pacman, Want::Decor) => &["libdecor"],
     }
 }
 
@@ -202,7 +213,7 @@ pub fn plan(facts: &Facts) -> Plan {
         wanted.push(Want::Sdl);
     }
     let may_install = !facts.immutable && facts.manager.is_some() && facts.elevate.is_some();
-    let packages: Vec<(Want, Vec<String>)> = match facts.manager.filter(|_| may_install) {
+    let mut packages: Vec<(Want, Vec<String>)> = match facts.manager.filter(|_| may_install) {
         Some(manager) => wanted
             .iter()
             .filter_map(|want| match want {
@@ -212,6 +223,16 @@ pub fn plan(facts: &Facts) -> Plan {
             .collect(),
         None => Vec::new(),
     };
+    // libdecor is small and not needed to play, so it is not a reason by itself to ask for the
+    // password: it goes with the other packages where there are some, and is only mentioned on
+    // a Wayland desktop where there are none (and the system's packages can be installed).
+    if !facts.decor {
+        if let Some(manager) = facts.manager.filter(|_| !packages.is_empty()) {
+            packages.push((Want::Decor, command(manager, Want::Decor)));
+        } else if facts.wayland && !facts.immutable {
+            notes.push("libdecor (libdecor-0.so.0) is not installed: on GNOME the game's window has no title bar without it. It comes with your system's packages (libdecor-0-0 on Debian and Ubuntu, libdecor on Fedora and Arch).".to_string());
+        }
+    }
     let sdl = !facts.sdl && facts.supported_processor;
     if sdl {
         // An SDL 3 older than 3.2 is installed, or none: either way the one the game needs is not.
@@ -303,6 +324,8 @@ pub fn gather() -> Facts {
             arch_vulkan_drivers(&makers.iter().map(String::as_str).collect::<Vec<_>>(), std::path::Path::new("/sys/module/nvidia").is_dir())
         },
         sdl: crate::libs::system_sdl_version().is_some_and(|version| version >= crate::libs::SDL_OLDEST),
+        decor: crate::libs::system_has("libdecor-0.so.0"),
+        wayland: std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland"),
         manager,
         elevate,
         supported_processor: crate::toolchain::pin().is_some(),
@@ -320,6 +343,23 @@ fn report_folder() -> Option<std::path::PathBuf> {
         let folder = temp.join(format!("sb4-packages-{}-{nanos}-{n}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&folder).ok().map(|()| folder)
     })
+}
+
+/// What the player is told where pkexec ran none of the commands, from its status: 126 where the
+/// password window was closed, 127 where the password was not accepted or no polkit
+/// authentication agent was there to ask for it. Desktops that are only a window manager (Sway,
+/// Hyprland, i3) start no such agent by themselves, and pkexec then fails at once, so the
+/// commands are said as they are run with sudo at a terminal.
+pub fn pkexec_refused(code: Option<i32>, commands: &[(Want, Vec<String>)]) -> String {
+    let by_hand = || commands.iter().map(|(_, args)| format!("\n  sudo {}", shell_line(args))).collect::<String>();
+    match code {
+        Some(126) => "The packages were not installed: the password window was closed.".to_string(),
+        Some(127) => format!(
+            "The packages were not installed: the password was not accepted, or no polkit authentication agent answered to ask for it (desktops such as Sway, Hyprland and i3 start none by themselves). They can be installed in a terminal with:{}",
+            by_hand()
+        ),
+        _ => format!("The packages were not installed (pkexec could not run them). They can be installed in a terminal with:{}", by_hand()),
+    }
 }
 
 /// Runs the package commands of a plan; the names of what could not be installed (the password
@@ -349,13 +389,20 @@ pub fn run_packages(commands: &[(Want, Vec<String>)], elevate: Elevate) -> Vec<&
             None => commands.iter().map(|(_, args)| shell_line(args)).collect::<Vec<_>>().join(" && "),
         };
         println!("Asking for your password in the desktop's own window ...");
-        let ran = command("pkexec").args(["sh", "-c", &script]).status().is_ok_and(|status| status.success());
+        let status = command("pkexec").args(["sh", "-c", &script]).status();
+        let ran = status.as_ref().is_ok_and(|status| status.success());
         let told = report.and_then(|report| std::fs::read_to_string(report).ok()).unwrap_or_default();
         if let Some(folder) = &folder {
             let _ = std::fs::remove_dir_all(folder);
         }
         if !ran {
-            println!("{}", if folder.is_some() { "The packages were not installed (a refused or cancelled password)." } else { "The packages were not all installed (a refused or cancelled password, or a command that failed)." });
+            // With the report, the script ends well whatever its commands did: what failed is
+            // pkexec itself, and its status says how. Without it, the status may be a command's.
+            if folder.is_some() {
+                println!("{}", pkexec_refused(status.ok().and_then(|status| status.code()), commands));
+            } else {
+                println!("The packages were not all installed (a refused or cancelled password, or a command that failed).");
+            }
             failed.extend(commands.iter().map(|(want, _)| want.name()));
             return failed;
         }
@@ -399,6 +446,8 @@ mod tests {
             driver: true,
             arch_drivers: Vec::new(),
             sdl: true,
+            decor: true,
+            wayland: false,
             manager: None,
             elevate: None,
             supported_processor: true,
@@ -508,6 +557,41 @@ mod tests {
         // Where the system's package is tried first, the note says so.
         let ubuntu = Facts { sdl: false, manager: Some(Manager::Apt), elevate: Some(Elevate::Sudo), ..facts(UBUNTU) };
         assert!(plan(&ubuntu).notes[0].contains("Where your system's package does not give it"));
+    }
+
+    #[test]
+    fn libdecor_comes_with_the_other_packages_and_is_never_asked_for_alone() {
+        // Fedora missing the Vulkan loader: libdecor is installed with it, after it.
+        let fedora = Facts { vulkan: false, decor: false, wayland: true, manager: Some(Manager::Dnf), elevate: Some(Elevate::Sudo), ..facts(ARCH) };
+        let got = plan(&fedora);
+        assert_eq!(got.packages.iter().map(|(want, _)| *want).collect::<Vec<_>>(), [Want::Vulkan, Want::Decor]);
+        assert_eq!(got.packages[1].1, ["dnf", "install", "-y", "libdecor"]);
+        assert_eq!(command(Manager::Apt, Want::Decor), ["apt-get", "install", "-y", "libdecor-0-0"]);
+        assert_eq!(command(Manager::Pacman, Want::Decor), ["pacman", "-S", "--needed", "--noconfirm", "libdecor"]);
+        // Nothing else to install: no password for it, only a note on Wayland.
+        let only = Facts { vulkan: true, ..fedora.clone() };
+        assert!(plan(&only).packages.is_empty());
+        assert_eq!(plan(&only).notes.len(), 1);
+        assert!(plan(&only).notes[0].contains("libdecor-0.so.0"));
+        assert!(plan(&Facts { wayland: false, ..only }).notes.is_empty());
+        // SteamOS: never installed, and nothing said of it.
+        let deck = Facts { vulkan: false, decor: false, wayland: true, manager: Some(Manager::Pacman), elevate: Some(Elevate::Pkexec), ..facts(STEAMOS) };
+        let got = plan(&deck);
+        assert!(got.packages.is_empty() && !got.notes.iter().any(|note| note.contains("libdecor")), "{got:?}");
+    }
+
+    #[test]
+    fn a_closed_password_window_is_told_apart_from_no_one_to_ask_for_it() {
+        let commands = [(Want::Vulkan, command(Manager::Apt, Want::Vulkan)), (Want::Sdl, command(Manager::Apt, Want::Sdl))];
+        // Closed by the player: nothing more to say.
+        let closed = pkexec_refused(Some(126), &commands);
+        assert!(closed.contains("closed") && !closed.contains("sudo"), "{closed}");
+        // No agent (or a wrong password): the commands to run instead, each on a line of its own.
+        let no_agent = pkexec_refused(Some(127), &commands);
+        assert!(no_agent.contains("no polkit authentication agent"), "{no_agent}");
+        assert!(no_agent.ends_with(":\n  sudo apt-get install -y libvulkan1 mesa-vulkan-drivers\n  sudo apt-get install -y libsdl3-0"), "{no_agent}");
+        // pkexec not started, or ended by a signal: the commands too.
+        assert!(pkexec_refused(None, &commands).contains("\n  sudo apt-get install -y libsdl3-0"));
     }
 
     #[test]

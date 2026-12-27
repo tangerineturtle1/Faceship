@@ -44,6 +44,10 @@ md-5 = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # Unpacking a downloaded mod (`src/mod_install.rs`).
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+# And a 7z archive, here too: many Linux systems have no program that reads one (and a Flatpak
+# sees none of the system's). LZMA, LZMA2, PPMd and the filters for programs' code; what it does
+# not read is left to the system's programs (`src/mod_install.rs`).
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["util", "ppmd"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Drawn through wgpu restricted to Vulkan, or to Metal on macOS, where eframe has no Vulkan (see `app::run`).

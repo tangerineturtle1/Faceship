@@ -158,11 +158,10 @@ fn startup_problem(state: &State, found: Option<&ThemeAssets>) -> String {
 fn extract_at_start(state: &mut State) -> Result<bool, String> {
     let language = state.settings.play.language;
     let say = |text: &str| sb4_look::words::say_in(language, text);
-    let Some(image) = rfd::FileDialog::new()
-        .set_title(say("Choose your disc image"))
-        .add_filter(say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso"])
-        .add_filter(say("All files"), &["*"])
-        .pick_file()
+    let Some(image) = crate::desktop::FileAsk::file(&say("Choose your disc image"))
+        .filter(&say("Disc images"), &["wbfs", "iso", "rvz", "wia", "ciso"])
+        .filter(&say("All files"), &["*"])
+        .show()
     else {
         return Ok(false);
     };
@@ -174,11 +173,10 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
     let key = if crate::extract::needs_key(&disc)? {
         let chosen = state.settings.game.common_key.clone().filter(|key| crate::gamefiles::check_common_key(Some(key)).is_usable());
         let picked = chosen.or_else(|| {
-            rfd::FileDialog::new()
-                .set_title(say("Choose the common key file for this disc image"))
-                .add_filter(say("Key files"), &["bin", "key", "txt"])
-                .add_filter(say("All files"), &["*"])
-                .pick_file()
+            crate::desktop::FileAsk::file(&say("Choose the common key file for this disc image"))
+                .filter(&say("Key files"), &["bin", "key", "txt"])
+                .filter(&say("All files"), &["*"])
+                .show()
         });
         let Some(key) = picked else { return Ok(false) };
         Some(key)
@@ -187,17 +185,19 @@ fn extract_at_start(state: &mut State) -> Result<bool, String> {
     };
     let dir = crate::state::extraction_dir().ok_or_else(|| say("The launcher's own folder can't be told."))?;
     let dest = crate::extract::destination(&dir);
-    let go = rfd::MessageDialog::new()
-        .set_title(WINDOW_TITLE)
-        .set_level(rfd::MessageLevel::Info)
-        .set_description(say(&format!(
-            "The launcher will copy the game out of\n{}\ninto\n{}\n(about 1.3 GB).\n\nThis takes up to a minute, with nothing on screen; the launcher opens when it is done.",
-            image.display(),
-            dest.display()
-        )))
-        .set_buttons(rfd::MessageButtons::OkCancel)
-        .show();
-    if go != rfd::MessageDialogResult::Ok {
+    let notice = say(&format!(
+        "The launcher will copy the game out of\n{}\ninto\n{}\n(about 1.3 GB).\n\nThis takes up to a minute, with nothing on screen; the launcher opens when it is done.",
+        image.display(),
+        dest.display()
+    ));
+    let go = crate::desktop::message(crate::desktop::Level::Info, WINDOW_TITLE, &notice, crate::desktop::Buttons::OkCancel);
+    // Where no box can be shown (see `crate::desktop::message`) the player has already chosen
+    // the image to extract, so the launcher goes ahead, and says so where it can.
+    let go = go.unwrap_or_else(|| {
+        eprintln!("[launcher] {notice}");
+        crate::desktop::Answer::Ok
+    });
+    if go != crate::desktop::Answer::Ok {
         return Ok(false);
     }
     crate::extract::run(&disc, key.as_deref(), &dest.clone().into(), |_, _| true)?;
@@ -271,47 +271,45 @@ fn ask_for_game(_: &mut State, problem: String) -> Result<Asked, String> {
 /// box, which first says what the `problem` is.
 #[cfg(not(target_os = "android"))]
 fn ask_for_game(state: &mut State, problem: String) -> Result<Asked, String> {
-    // On Linux the system's message box is zenity's: where zenity is not installed it cannot
-    // be shown and reads as Cancel, which closed the launcher with nothing said (issue 61).
-    if !message_boxes_shown() {
-        return Err(format!(
-            "{problem}\n\nThe launcher asks for the game's folder in a message box, which on this system needs the program zenity, and zenity is not installed. Install it, or start the launcher once with --game-folder <your extracted game folder> (or set extracted_dir under [game] in {}).",
-            state.settings_path.display()
-        ));
-    }
-    // Windows' own message box: its buttons say Yes, No and Cancel, so the text says which
-    // is which.
+    use crate::desktop::{Answer, Buttons, FileAsk, Level};
     let language = state.settings.play.language;
     let say = |text: &str| sb4_look::words::say_in(language, text);
-    let answer = rfd::MessageDialog::new()
-        .set_title(WINDOW_TITLE)
-        .set_level(rfd::MessageLevel::Info)
-        .set_description(say(&format!(
+    // On Linux the system's message box is zenity's or kdialog's (see `crate::desktop::message`).
+    // Where neither is installed but a file picker is, the game's folder is asked for straight
+    // away; with neither, what to do is said, instead of closing with nothing said (issue 61).
+    let boxes = message_boxes_shown();
+    let answer = if boxes {
+        // Its buttons say Yes, No and Cancel (Windows' own box), so the text says which is which.
+        let question = say(&format!(
             "{problem}\n\nYes: choose the extracted game folder.\nNo: choose your disc image (.wbfs, .iso, .rvz or .wia) for the launcher to extract.\nCancel: close."
-        )))
-        .set_buttons(rfd::MessageButtons::YesNoCancel)
-        .show();
+        ));
+        crate::desktop::message(Level::Info, WINDOW_TITLE, &question, Buttons::YesNoCancel)
+    } else if crate::desktop::can_pick() {
+        eprintln!("[launcher] {problem}");
+        Some(Answer::Yes)
+    } else {
+        return Err(format!(
+            "{problem}\n\nThe launcher asks for the game's folder in a message box, which on this system needs the program zenity or kdialog, and neither is installed. Install one, or start the launcher once with --game-folder <your extracted game folder> (or set extracted_dir under [game] in {}).",
+            state.settings_path.display()
+        ));
+    };
     Ok(match answer {
-        rfd::MessageDialogResult::Yes => {
-            let Some(folder) = rfd::FileDialog::new()
-                .set_title(say("Choose your extracted game folder"))
-                .pick_folder()
-            else {
-                return Ok(Asked::Again);
+        Some(Answer::Yes) => {
+            let Some(folder) = FileAsk::folder(&say("Choose your extracted game folder")).show() else {
+                // (Backing out of the picker shown in place of the question closes, as Cancel does.)
+                return if boxes { Ok(Asked::Again) } else { Err(problem) };
             };
             state.set_path(PathTarget::ExtractedDir, Some(folder));
             Asked::Chosen
         }
-        rfd::MessageDialogResult::No => match extract_at_start(state) {
+        Some(Answer::No) => match extract_at_start(state) {
             Ok(true) => Asked::Chosen,
             Ok(false) => Asked::Again,
             Err(why) => {
-                rfd::MessageDialog::new()
-                    .set_title(WINDOW_TITLE)
-                    .set_level(rfd::MessageLevel::Error)
-                    .set_description(say(&format!("Couldn't extract the game.\n\n{why}")))
-                    .set_buttons(rfd::MessageButtons::Ok)
-                    .show();
+                let why = say(&format!("Couldn't extract the game.\n\n{why}"));
+                if crate::desktop::message(Level::Error, WINDOW_TITLE, &why, Buttons::Ok).is_none() {
+                    eprintln!("[launcher] {why}");
+                }
                 Asked::Again
             }
         },
@@ -329,25 +327,27 @@ fn ask_about_held_settings(host: Option<&Host>, problem: &str) -> bool {
     return false;
     #[cfg(not(target_os = "android"))]
     {
-        let answer = rfd::MessageDialog::new()
-            .set_title(WINDOW_TITLE)
-            .set_level(rfd::MessageLevel::Warning)
-            .set_description(format!("{problem}\n\nAnother program may be using it (a backup, a sync or a virus scanner). OK tries again; Cancel closes the launcher, and your settings stay as they are."))
-            .set_buttons(rfd::MessageButtons::OkCancel)
-            .show();
-        matches!(answer, rfd::MessageDialogResult::Ok)
+        let text = format!("{problem}\n\nAnother program may be using it (a backup, a sync or a virus scanner). OK tries again; Cancel closes the launcher, and your settings stay as they are.");
+        crate::desktop::message(crate::desktop::Level::Error, WINDOW_TITLE, &text, crate::desktop::Buttons::OkCancel) == Some(crate::desktop::Answer::Ok)
     }
 }
 
 /// Whether the system's message boxes can be shown. On Linux and the BSDs they are the program
-/// zenity's (rfd runs it), so only where that is installed. (An app shows them itself.)
+/// zenity's or KDE's kdialog (see `crate::desktop::message`), so only where one of them is
+/// installed. (An app shows them itself.)
 fn message_boxes_shown() -> bool {
-    cfg!(any(windows, target_os = "macos")) || zenity_in(&std::env::var_os("PATH").unwrap_or_default())
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    cfg!(any(windows, target_os = "macos")) || zenity_in(&path) || program_in(&path, "kdialog")
 }
 
 /// Whether one of the folders of `path` (as `PATH` lists them) has the program zenity.
 fn zenity_in(path: &std::ffi::OsStr) -> bool {
-    std::env::split_paths(path).any(|dir| dir.join("zenity").is_file())
+    program_in(path, "zenity")
+}
+
+/// Whether one of the folders of `path` (as `PATH` lists them) has the program `name`.
+fn program_in(path: &std::ffi::OsStr, name: &str) -> bool {
+    std::env::split_paths(path).any(|dir| dir.join(name).is_file())
 }
 
 /// The graphics API the launcher draws with: Vulkan, or Metal on macOS, where eframe's wgpu has
@@ -469,6 +469,10 @@ fn start_sdl() {
     // Ctrl+C in a terminal, and the desktop's request to end, end the launcher as they would
     // have: SDL would take them for itself.
     sb4_sdl::hint(c"SDL_NO_SIGNAL_HANDLERS", c"1");
+    // SDL's video keeps the screen from blanking and locking from the moment it starts, unless
+    // told otherwise: the launcher only reads the screens through it, and a launcher left open
+    // must not keep the desktop awake (the game keeps it awake itself while it is played).
+    sb4_sdl::hint(c"SDL_VIDEO_ALLOW_SCREENSAVER", c"1");
     if let Err(e) = sb4_sdl::init(sb4_sdl::INIT_VIDEO).and_then(|()| sb4_look::monitors::read_through_sdl()) {
         eprintln!("[launcher] the screens could not be read: {e}");
     }
@@ -1629,15 +1633,20 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
 
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     let mac = cfg!(target_os = "macos");
+    // Under gamescope (a Steam Deck's Game Mode, Steam's Big Picture on its own session) every
+    // window covers the screen and there is nothing to minimise it to: only close is kept.
+    let only_close = in_gamescope();
     let button = vec2(50.0 * s, strip.height());
     let close = Rect::from_min_size(pos2(strip.right() - button.x, strip.top()), button);
     let max = close.translate(vec2(-button.x, 0.0));
     let min = max.translate(vec2(-button.x, 0.0));
 
     // The strip itself moves the window, and a double click on it zooms it.
-    let grab = Rect::from_min_max(strip.min, pos2(if mac { strip.right() } else { min.left() }, strip.bottom()));
+    let grab = Rect::from_min_max(strip.min, pos2(if mac { strip.right() } else if only_close { close.left() } else { min.left() }, strip.bottom()));
     let response = ui.interact(grab, Id::new("title_strip"), Sense::click_and_drag());
-    if response.double_clicked() {
+    if only_close {
+        // (Nothing to move or zoom either.)
+    } else if response.double_clicked() {
         ui.ctx()
             .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     } else if response.drag_started_by(PointerButton::Primary) {
@@ -1652,6 +1661,9 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
         // The system's own buttons do this on macOS.
         if mac {
             break;
+        }
+        if only_close && pic != Pic::Cross {
+            continue;
         }
         let id = Id::new(id);
         let response = ui.interact(rect, id, Sense::click());
@@ -1693,6 +1705,15 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
             }
         }
     }
+}
+
+/// Whether the launcher runs under gamescope, which says so in the environment it gives its
+/// programs (`XDG_CURRENT_DESKTOP=gamescope`, and its own Wayland display's name). Never
+/// elsewhere than on Linux.
+fn in_gamescope() -> bool {
+    cfg!(target_os = "linux")
+        && (std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.split(':').any(|d| d.eq_ignore_ascii_case("gamescope")))
+            || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty()))
 }
 
 /// Brings the top-level window of process `pid` to the front, restoring it if minimised. False when

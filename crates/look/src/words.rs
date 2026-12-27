@@ -134,6 +134,18 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("How fast the words appear when someone talks.", "La vitesse d'affichage des mots quand quelqu'un parle.", "Lo rápido que aparecen las palabras cuando alguien habla."),
     ("Discord", "Discord", "Discord"),
     ("Discord status", "Statut Discord", "Estado de Discord"),
+    ("Lives", "Vies", "Vidas"),
+    ("Keep lives", "Garder les vies", "Conservar vidas"),
+    (
+        "A save file is loaded with the lives it was saved with. A Game Over still starts again at 4.",
+        "Une sauvegarde est chargée avec les vies qu'elle avait. Après un Game Over, on repart avec 4 vies.",
+        "Una partida se carga con las vidas con que se guardó. Tras un Game Over se vuelve a empezar con 4.",
+    ),
+    (
+        "As on the Wii: every time a save file is loaded, Mario has 4 lives again.",
+        "Comme sur la Wii : à chaque chargement d'une sauvegarde, Mario repart avec 4 vies.",
+        "Como en la Wii: cada vez que se carga una partida, Mario vuelve a tener 4 vidas.",
+    ),
     (
         "Your Discord shows the level you are in, your stars and your lives, while the game runs.",
         "Votre Discord affiche le niveau où vous êtes, vos étoiles et vos vies, pendant que le jeu tourne.",
@@ -1134,6 +1146,26 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "How bright the HUD, menus and text are: the box. With the midpoint automatic, the world's white follows it.",
         "La luminosité de l'interface, des menus et du texte : la case. Avec le point médian automatique, le blanc du monde la suit.",
         "Lo brillantes que son la interfaz, los menús y el texto: el recuadro. Con el punto medio automático, el blanco del mundo lo sigue.",
+    ),
+    (
+        "On Wayland the screen keeps the desktop's own mode: the picture is scaled to it, at the desktop's refresh rate.",
+        "Sous Wayland, l'écran garde le mode du bureau : l'image y est mise à l'échelle, à la fréquence du bureau.",
+        "En Wayland la pantalla conserva el modo del escritorio: la imagen se escala a él, a la frecuencia del escritorio.",
+    ),
+    (
+        "The screen says: brightest {}, over the whole screen {}.",
+        "Selon l'écran : au plus {}, sur tout l'écran {}.",
+        "Según la pantalla: máximo {}, en toda la pantalla {}.",
+    ),
+    (
+        "The screen did not say what it can show.",
+        "L'écran n'a pas dit ce qu'il peut afficher.",
+        "La pantalla no ha dicho lo que puede mostrar.",
+    ),
+    (
+        "This screen can show HDR: the picture is HDR where the desktop offers it (KDE Plasma 6 on Wayland, gamescope), else SDR.",
+        "Cet écran peut afficher le HDR : l'image est en HDR là où le bureau le permet (KDE Plasma 6 sous Wayland, gamescope), sinon en SDR.",
+        "Esta pantalla puede mostrar HDR: la imagen es HDR donde el escritorio lo ofrece (KDE Plasma 6 en Wayland, gamescope) y SDR en los demás casos.",
     ),
     (
         "How bright the HUD, menus and text are: the left box. Automatic is as bright as Windows shows its own windows (the right box). With the midpoint automatic, the world's white follows it.",

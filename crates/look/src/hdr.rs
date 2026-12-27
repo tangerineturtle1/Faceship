@@ -140,6 +140,11 @@ pub fn why_not(screen: Option<Screen>) -> Option<&'static str> {
             Some("This screen cannot show HDR. If it is an external screen that can, turn on High Dynamic Range for it in System Settings, under Displays.")
         }
         Some(Screen { capable: false, .. }) => Some("This screen cannot show HDR."),
+        // (Linux: what the screen can show is known from its EDID, not whether the desktop shows
+        // HDR now.)
+        Some(_) if !cfg!(any(windows, target_os = "macos")) => {
+            Some("This screen can show HDR: the picture is HDR where the desktop offers it (KDE Plasma 6 on Wayland, gamescope), else SDR.")
+        }
         Some(Screen { on: false, .. }) if cfg!(target_os = "macos") => Some("HDR is off for this screen: turn it on in System Settings, under Displays."),
         Some(Screen { on: false, .. }) => Some("HDR is off for this screen: turn it on in Windows' display settings."),
         Some(_) => None,
@@ -549,18 +554,156 @@ mod platform {
     }
 }
 
+/// Linux: no desktop API says whether HDR is on for a screen (the picture is HDR where the
+/// window's surface offers it, see the renderer's `pick_format`), but the screen itself says
+/// what it can show, in the HDR block of its EDID, which the kernel gives for each connector in
+/// `/sys/class/drm`. That gives what Windows takes from the same block: whether it takes an HDR10
+/// signal, and its brightest, over a part and over the whole of it, for "automatic" max
+/// brightness. `on` is taken as `capable` (whether the desktop shows HDR is the surface's to
+/// say), and SDR white is not known.
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    pub fn screen(_device: &str) -> Option<super::Screen> {
-        None
+    use super::Screen;
+
+    pub fn screen(device: &str) -> Option<Screen> {
+        let screens = connected();
+        // The screen SDL names `device`: the only one connected, else the one whose connector
+        // (`DP-1`) or EDID name is in SDL's name for it. With several and no match, none: one
+        // screen's numbers must not be taken for another's.
+        let chosen = match screens.as_slice() {
+            [only] => Some(only),
+            _ => screens.iter().find(|(connector, edid)| {
+                !device.is_empty() && (device.contains(connector.as_str()) || monitor_name(edid).is_some_and(|name| device.contains(&name)))
+            }),
+        };
+        chosen.and_then(|(_, edid)| hdr_of_edid(edid))
     }
 
     pub fn refresh() {}
+
+    /// The connected connectors that give an EDID: their names without the card (`DP-1`), and
+    /// the EDID's bytes.
+    fn connected() -> Vec<(String, Vec<u8>)> {
+        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else { return Vec::new() };
+        let mut found: Vec<(String, Vec<u8>)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                // `card1-DP-1`: a connector of card 1 (`card1` and `renderD128` are no connectors).
+                let (card, connector) = name.split_once('-')?;
+                card.strip_prefix("card")?.parse::<u32>().ok()?;
+                let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+                if status.trim() != "connected" {
+                    return None;
+                }
+                let edid = std::fs::read(entry.path().join("edid")).ok().filter(|e| e.len() >= 128)?;
+                Some((connector.to_string(), edid))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// The monitor name an EDID's base block gives (its descriptor 0xFC), if any.
+    pub(super) fn monitor_name(edid: &[u8]) -> Option<String> {
+        (0..4).find_map(|i| {
+            let d = edid.get(54 + 18 * i..72 + 18 * i)?;
+            if d[..3] != [0, 0, 0] || d[3] != 0xFC {
+                return None;
+            }
+            let text: String = d[5..].iter().take_while(|&&b| b != b'\n' && b != 0).map(|&b| char::from(b)).collect();
+            let text = text.trim().to_string();
+            (!text.is_empty()).then_some(text)
+        })
+    }
+
+    /// What an EDID says of HDR: the HDR Static Metadata Data Block of its CTA-861 extension
+    /// (an extended block, tag 7, extended tag 6). `None` where it has none (the screen says
+    /// nothing of HDR, as most SDR screens do not).
+    pub(super) fn hdr_of_edid(edid: &[u8]) -> Option<Screen> {
+        let extensions = edid.chunks_exact(128).skip(1);
+        let block = extensions.filter(|ext| ext[0] == 0x02).find_map(|ext| {
+            // The data blocks run from byte 4 up to the offset byte 2 gives (where the detailed
+            // timings begin; 0 or 4: none).
+            let end = usize::from(ext[2]).clamp(4, 127);
+            let mut at = 4;
+            while at < end {
+                let tag = ext[at] >> 5;
+                let length = usize::from(ext[at] & 0x1F);
+                let payload = ext.get(at + 1..(at + 1 + length).min(end))?;
+                if tag == 7 && payload.first() == Some(&6) {
+                    return Some(payload[1..].to_vec());
+                }
+                at += 1 + length;
+            }
+            None
+        })?;
+        // Its bytes: the transfer functions taken (bit 2: SMPTE ST 2084, HDR10's), the static
+        // metadata kinds, then where given the desired content's max luminance and max
+        // frame-average luminance, coded as 50 * 2^(code / 32) nits (CTA-861-G, 7.5.13). A 0
+        // there says nothing.
+        let eotfs = *block.first()?;
+        let nits = |at: usize| block.get(at).filter(|&&code| code > 0).map(|&code| 50.0 * 2f32.powf(f32::from(code) / 32.0));
+        let said = |n: Option<f32>| n.filter(|n| (100.0..=10_000.0).contains(n));
+        let capable = eotfs & 0b100 != 0;
+        Some(Screen { capable, on: capable, sdr_white: None, peak: said(nits(2)), full_frame: said(nits(3)) })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An EDID's base block and a CTA-861 extension with the data blocks `blocks`.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn edid_with(blocks: &[&[u8]], name: &str) -> Vec<u8> {
+        let mut edid = vec![0u8; 256];
+        edid[..8].copy_from_slice(&[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]);
+        // The second descriptor: the monitor's name.
+        edid[72..77].copy_from_slice(&[0, 0, 0, 0xFC, 0]);
+        let mut text = name.as_bytes().to_vec();
+        text.push(b'\n');
+        text.resize(13, b' ');
+        edid[77..90].copy_from_slice(&text);
+        edid[126] = 1;
+        let ext = &mut edid[128..];
+        ext[0] = 0x02;
+        ext[1] = 3;
+        let mut at = 4;
+        for block in blocks {
+            ext[at..at + block.len()].copy_from_slice(block);
+            at += block.len();
+        }
+        ext[2] = at as u8;
+        edid
+    }
+
+    /// Linux: HDR10, the brightest and the whole screen's brightest, from the EDID's HDR block.
+    #[test]
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn a_screens_edid_says_what_hdr_it_shows() {
+        // A video block first (tag 2, three short descriptors), then the HDR block: tag 7,
+        // length 6, extended tag 6, SDR, HDR and PQ, static metadata type 1, max 1000 nits-ish
+        // (code 115: 50 * 2^(115/32) = 604 nits; code 138 = 993), frame-average code 96 = 400.
+        let video: &[u8] = &[0x43, 0x10, 0x04, 0x03];
+        let hdr: &[u8] = &[0xE6, 0x06, 0b0111, 0x01, 138, 96, 0];
+        let edid = edid_with(&[video, hdr], "HDR SCREEN");
+        let screen = platform::hdr_of_edid(&edid).expect("an HDR block");
+        assert!(screen.capable && screen.on && screen.sdr_white.is_none());
+        assert!((screen.peak.unwrap() - 993.0).abs() < 1.0, "{:?}", screen.peak);
+        assert!((screen.full_frame.unwrap() - 400.0).abs() < 1.0, "{:?}", screen.full_frame);
+        assert_eq!(platform::monitor_name(&edid).as_deref(), Some("HDR SCREEN"));
+        // HLG only: an HDR block, but no HDR10; and without luminances, no nits.
+        let hlg = edid_with(&[&[0xE3, 0x06, 0b1001, 0x01]], "TV");
+        assert_eq!(platform::hdr_of_edid(&hlg), Some(Screen { capable: false, on: false, sdr_white: None, peak: None, full_frame: None }));
+        // An SDR screen's EDID has no HDR block; one with no extension says nothing either.
+        assert_eq!(platform::hdr_of_edid(&edid_with(&[video], "SDR")), None);
+        assert_eq!(platform::hdr_of_edid(&edid[..128]), None);
+        // A block that runs past the data blocks' end is not read past it.
+        let mut cut = edid_with(&[hdr], "CUT");
+        cut[128 + 2] = 4 + 3;
+        assert!(platform::hdr_of_edid(&cut).is_none_or(|s| s.peak.is_none()));
+    }
 
     /// The launcher and the game in SDR show a Mac's screen no EDR, so it is taken at its most;
     /// the game in HDR is told what the screen reaches now, once the screen has had the time to
@@ -579,8 +722,18 @@ mod tests {
         assert!(why_not(None).is_some());
         let screen = |capable, on| Screen { capable, on, sdr_white: None, peak: None, full_frame: None };
         assert!(why_not(Some(screen(false, false))).unwrap().contains("cannot"));
-        assert!(why_not(Some(screen(true, false))).unwrap().contains(if cfg!(target_os = "macos") { "System Settings" } else { "Windows" }));
-        assert_eq!(why_not(Some(Screen { sdr_white: Some(240.0), ..screen(true, true) })), None);
+        assert!(why_not(Some(screen(true, false))).unwrap().contains(if cfg!(target_os = "macos") {
+            "System Settings"
+        } else if cfg!(windows) {
+            "Windows"
+        } else {
+            "the desktop offers it"
+        }));
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(why_not(Some(Screen { sdr_white: Some(240.0), ..screen(true, true) })), None);
+        } else {
+            assert!(why_not(Some(screen(true, true))).unwrap().contains("can show HDR"), "Linux says only what the screen can");
+        }
     }
 
     #[test]
@@ -613,7 +766,8 @@ mod tests {
         let display = sb4_settings::DisplaySettings::default();
         assert_eq!(display.paper_white(screen.sdr_white), 203.0);
         assert_eq!(display.max_brightness(edr_screen(16.0, 4.0).peak), 812.0);
-        assert!(why_not(Some(edr_screen(16.0, 4.0))).is_none());
+        // (Linux says only what a screen can show: see `why_not`.)
+        assert_eq!(why_not(Some(edr_screen(16.0, 4.0))).is_none(), cfg!(any(windows, target_os = "macos")));
         assert!(why_not(Some(edr_screen(1.0, 1.0))).is_some());
     }
 

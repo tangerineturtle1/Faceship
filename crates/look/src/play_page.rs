@@ -69,6 +69,16 @@ impl Pages<'_> {
         }
         rows.note(ui, cx, "How fast the words appear when someone talks.", color::FAINT);
 
+        rows.space(8.0);
+        rows.heading(ui, cx, "Lives");
+        page::switch_row(ui, cx, rows, "Keep lives", "keep_lives", &mut play.keep_lives);
+        let says = if play.keep_lives {
+            "A save file is loaded with the lives it was saved with. A Game Over still starts again at 4."
+        } else {
+            "As on the Wii: every time a save file is loaded, Mario has 4 lives again."
+        };
+        rows.note(ui, cx, says, color::FAINT);
+
         if !phone() {
             rows.space(8.0);
             rows.heading(ui, cx, "Discord");

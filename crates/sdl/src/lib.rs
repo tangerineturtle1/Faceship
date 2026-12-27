@@ -32,7 +32,7 @@ pub mod android;
 
 #[cfg(any(not(windows), feature = "windows"))]
 mod unix {
-    use std::ffi::{CStr, c_char, c_int, c_void};
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::sync::{Mutex, OnceLock};
 
     /// The library's name on Linux, as SDL's own build gives it.
@@ -336,6 +336,14 @@ mod unix {
         /// `fill` makes the sound. SDL converts it to the device's own format.
         pub fn open(id: u32, rate: u32, channels: u32, fill: Fill) -> Result<Playback, String> {
             let sound = sound()?;
+            // The device is asked for a hundredth of a second at a time, as Windows' shared
+            // streams are filled: SDL's own default is 1024 frames, over 21 ms at 48 kHz, which
+            // the sound server then takes as the latency it must keep for the whole desktop.
+            // (`SDL_AUDIO_DEVICE_SAMPLE_FRAMES` in the environment still decides, as SDL takes
+            // that before a program's word.)
+            if let Ok(frames) = CString::new((rate.max(8_000) / 100).to_string()) {
+                hint(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES", &frames);
+            }
             let spec = AudioSpec { format: F32, channels: channels as c_int, freq: rate as c_int };
             let data = Box::into_raw(Box::new(Feed { fill, channels: channels.max(1) as usize, put: sound.put, out: Vec::with_capacity(CHUNK * channels as usize) }));
             // SAFETY: `data` lives until the stream is let go of (see `Drop`).

@@ -50,7 +50,15 @@ pub fn text(entry: &Entry) -> String {
     // Left out of the menu when the program is gone (a clean build folder).
     text += &format!("TryExec={}\n", value(&entry.program.to_string_lossy()));
     text += &format!("Icon={}\n", value(&entry.icon.to_string_lossy()));
-    text += &format!("StartupWMClass={}\nTerminal=false\nCategories=Game;\n", entry.id);
+    text += &format!("StartupWMClass={}\nTerminal=false\nCategories=Game;ActionGame;\n", entry.id);
+    // Words the app menu's search finds it by, besides its name.
+    text += "Keywords=Mario;Galaxy;Wii;recompilation;\n";
+    // Each program has one window: the desktop offers no "New Window" for it.
+    text += "SingleMainWindow=true\n";
+    // The launcher's window does not tell the desktop that it has started, so a desktop that
+    // waited for it would show a busy cursor until it gave up. (The game's entry is not started
+    // from the menu: the launcher starts the game.)
+    text += "StartupNotify=false\n";
     if !entry.listed {
         text += "NoDisplay=true\n";
     }
@@ -127,6 +135,7 @@ mod tests {
         assert!(text.contains("Exec=\"/home/me/my games/50%% \\\\\"done\\\\\"/\\\\$x/target/release/sb4-launcher\"\n"), "{text}");
         assert!(text.contains("TryExec=/home/me/my games/50% \"done\"/$x/target/release/sb4-launcher\n"), "{text}");
         assert!(text.contains("Icon=/home/me/my games/sb4-launcher.png\nStartupWMClass=sb4-launcher\n"), "{text}");
+        assert!(text.contains("Categories=Game;ActionGame;\nKeywords=Mario;Galaxy;Wii;recompilation;\nSingleMainWindow=true\nStartupNotify=false\n"), "{text}");
         assert!(!text.contains("NoDisplay"));
         let hidden = super::text(&Entry { listed: false, ..entry });
         assert!(hidden.ends_with("NoDisplay=true\n"), "{hidden}");

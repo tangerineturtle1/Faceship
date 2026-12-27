@@ -2423,22 +2423,82 @@ pub fn reopen_in_terminal() -> bool {
         return false;
     }
     let Some(exe) = own_file() else { return false };
-    let terminals: [(&str, &[&str]); 9] = [
-        ("x-terminal-emulator", &["-e"]),
-        ("gnome-terminal", &["--"]),
-        ("kgx", &["--"]),
-        ("konsole", &["-e"]),
-        ("xfce4-terminal", &["-x"]),
-        ("alacritty", &["-e"]),
-        ("kitty", &[]),
-        ("foot", &[]),
-        ("xterm", &["-e"]),
-    ];
-    terminals.iter().any(|(terminal, args)| on_path(terminal).is_some() && Command::new(terminal).args(*args).arg(&exe).spawn().is_ok())
+    TERMINALS.iter().any(|(terminal, args)| on_path(terminal).is_some() && opened(Command::new(terminal).args(*args).arg(&exe)))
+}
+
+/// The terminals a Linux desktop may have, each with the arguments after which it runs the
+/// program and its own arguments, in the order they are tried. First the one the player chose,
+/// as `xdg-terminal-exec` (freedesktop's proposal, which some distributions ship as the default)
+/// and Debian's `x-terminal-emulator` know it; then the desktops' own (GNOME Terminal; Ptyxis,
+/// which Fedora Workstation and recent Ubuntu have in its place; GNOME Console; KDE's, Xfce's
+/// and MATE's); then the ones installed on their own. Ptyxis is asked for a window of its own,
+/// as it would otherwise add a tab to one that is open. Tilix, LXTerminal and QTerminal may join
+/// what follows `-e` into one line and split it again (a folder with a space in its name would
+/// then be cut in two), so they come after the terminals that take the words as given, and
+/// xterm, which every X11 desktop can run, comes last.
+#[cfg(any(target_os = "linux", test))]
+const TERMINALS: [(&str, &[&str]); 17] = [
+    ("xdg-terminal-exec", &[]),
+    ("x-terminal-emulator", &["-e"]),
+    ("gnome-terminal", &["--"]),
+    ("ptyxis", &["--new-window", "--"]),
+    ("kgx", &["--"]),
+    ("konsole", &["-e"]),
+    ("xfce4-terminal", &["-x"]),
+    ("mate-terminal", &["-x"]),
+    ("ghostty", &["-e"]),
+    ("wezterm", &["start", "--"]),
+    ("alacritty", &["-e"]),
+    ("kitty", &[]),
+    ("foot", &[]),
+    ("tilix", &["-e"]),
+    ("lxterminal", &["-e"]),
+    ("qterminal", &["-e"]),
+    ("xterm", &["-e"]),
+];
+
+/// Starts a terminal, and tells whether it opened: one that ends at once with an error (a
+/// `xdg-terminal-exec` that finds no terminal, one that cannot reach the display) did not, and
+/// the next is tried. One still running after a moment, or ended well (a terminal that hands
+/// the window to its running copy), did.
+#[cfg(target_os = "linux")]
+fn opened(command: &mut Command) -> bool {
+    let Ok(mut child) = command.spawn() else { return false };
+    for _ in 0..10 {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => return true,
+        }
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
+    /// Each terminal is given the program as it documents a command to run: the player's own
+    /// choice first, each terminal once, and xterm last.
+    #[test]
+    fn each_terminal_is_told_the_program_to_run_as_it_reads_it() {
+        let args = |name: &str| super::TERMINALS.iter().find(|(terminal, _)| *terminal == name).map(|(_, args)| args.to_vec());
+        assert_eq!(super::TERMINALS[0], ("xdg-terminal-exec", &[][..]), "the player's choice, which takes the command as it is");
+        assert_eq!(super::TERMINALS.last().map(|(name, _)| *name), Some("xterm"));
+        for (i, (name, _)) in super::TERMINALS.iter().enumerate() {
+            assert!(!super::TERMINALS[..i].iter().any(|(other, _)| other == name), "{name} is listed twice");
+        }
+        assert_eq!(args("ptyxis"), Some(vec!["--new-window", "--"]));
+        assert_eq!(args("kgx"), Some(vec!["--"]));
+        assert_eq!(args("gnome-terminal"), Some(vec!["--"]));
+        assert_eq!(args("wezterm"), Some(vec!["start", "--"]));
+        assert_eq!(args("ghostty"), Some(vec!["-e"]));
+        assert_eq!(args("mate-terminal"), Some(vec!["-x"]));
+        assert_eq!(args("foot"), Some(vec![]));
+        assert_eq!(args("kitty"), Some(vec![]));
+        // GNOME's newer terminal is tried where the older one is missing, before those installed on their own.
+        let at = |name: &str| super::TERMINALS.iter().position(|(terminal, _)| *terminal == name);
+        assert!(at("gnome-terminal") < at("ptyxis") && at("ptyxis") < at("alacritty"));
+    }
+
     /// A run that was agreed to beforehand installs what it can by itself; what the system's
     /// administrator has to allow it leaves, where the launcher that started it said so.
     #[test]
