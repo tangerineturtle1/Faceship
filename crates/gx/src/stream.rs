@@ -64,6 +64,7 @@ pub mod bp {
     pub const COPY_SOURCE: usize = 0x49;
     pub const COPY_SIZE: usize = 0x4A;
     pub const COPY_DEST: usize = 0x4B;
+    pub const COPY_STRIDE: usize = 0x4D;
     pub const CLEAR_AR: usize = 0x4F;
     pub const CLEAR_GB: usize = 0x50;
     pub const CLEAR_Z: usize = 0x51;
@@ -145,9 +146,9 @@ struct CopiedTexture {
     height: u32,
     /// Bytes of RAM it takes.
     size: u32,
-    /// Hash of the RAM the copy went to, as it was at the copy. The copy itself is not written
-    /// there (but see `in_ram`), so while RAM still holds these bytes, nothing else has been
-    /// put there.
+    /// Hash of the RAM the copy went to, as it was left at the copy. The copy itself is not written
+    /// there (but see `in_ram`): that RAM is cleared (see [`clear_copied`]), and while it still
+    /// holds these bytes, nothing else has been put there.
     hash: u64,
     /// The copy has been written to RAM as well (see [`CopiesToRam`]): `hash` is of its bytes.
     in_ram: bool,
@@ -155,6 +156,29 @@ struct CopiedTexture {
     used: u64,
     /// Frame RAM was last compared in, and whether it still matched.
     checked: (u64, bool),
+}
+
+/// What the RAM a copy lands on is cleared to: next to black, or to nothing, in every format, should it be drawn; and not
+/// zero, which a game may clear it to itself.
+const CLEARED: [u8; 4096] = [1; 4096];
+
+/// Clears the `size` bytes of RAM at `address` that a copy lands on. `row` is how many lines of 32 bytes a row of its blocks
+/// takes, and `stride` how many there are from one row to the next (0: the rows are together); what is between them is not
+/// the copy's.
+///
+/// On the console the copy overwrites what was there. Left as it was, RAM did not tell when a game frees the copy and loads
+/// there the very bytes it had before: a scene that is faded out and comes back to its place. The copy was taken to be there
+/// still, and written over the scene when a texture of it was read. (Dolphin clears that memory for the same reason.)
+fn clear_copied(mem: Mem, address: u32, size: u32, row: u32, stride: u32) {
+    let lines = size / 32;
+    let (row, stride) = if stride > row { (row, stride) } else { (lines, lines.max(1)) };
+    for start in (0..lines).step_by(stride as usize) {
+        let bytes = start * 32..(start + row).min(lines) * 32;
+        for at in bytes.clone().step_by(CLEARED.len()) {
+            let len = CLEARED.len().min((bytes.end - at) as usize);
+            mem.write_bytes(address + at, &CLEARED[..len]);
+        }
+    }
 }
 
 /// Statistics for diagnostics.
@@ -1650,7 +1674,7 @@ impl CommandStream {
     }
 
     /// A copy to a texture. The texture the game will read back is made on the GPU, at the
-    /// address the copy goes to; RAM is left as it is.
+    /// address the copy goes to; RAM is only cleared (see [`clear_copied`]).
     fn copy_to_texture(&mut self, source: Rect, execute: u32, filter: CopyFilter, mem: Mem) {
         let format = (execute >> 4 & 7) | (execute >> 3 & 1) << 3;
         let half = execute >> 9 & 1 != 0;
@@ -1684,19 +1708,23 @@ impl CommandStream {
         let Some(texture_format) = texture_format else {
             return;
         };
-        let Some(ram) = mem.bytes(address, size) else {
+        if mem.bytes(address, size).is_none() {
             if let Some(id) = reused {
                 self.retired.push(id);
                 self.copies.remove(&address);
             }
             return;
-        };
-        let hash = texture::hash_bytes(ram, 0);
+        }
         let frame = self.frame_number + 1;
         let id = reused.unwrap_or_else(|| {
             self.next_copy += 1;
             COPY_ID | self.next_copy
         });
+        if self.copies_to_ram != CopiesToRam::Never {
+            let row = texture::level_size(texture_format, width, 1) / 32;
+            clear_copied(mem, address, size, row, self.bp[bp::COPY_STRIDE] & 0x3FF);
+        }
+        let hash = texture::hash_bytes(mem.bytes(address, size).unwrap_or_default(), 0);
         self.copies.insert(
             address,
             CopiedTexture { id, format: texture_format, width, height, size, hash, in_ram: false, used: frame, checked: (frame, true) },
@@ -1960,6 +1988,11 @@ mod tests {
         copy(0x0020_0000, 640, 480, 1 << 14)
     }
 
+    /// Whether a copy went to this memory, and was not written there.
+    fn only_cleared(mem: Mem, address: u32, size: u32) -> bool {
+        mem.bytes(address, size).unwrap().iter().all(|&b| b == CLEARED[0])
+    }
+
     fn collect(gx: &mut CommandStream) -> Arc<Mutex<Vec<Frame>>> {
         let frames = Arc::new(Mutex::new(Vec::new()));
         let sink_frames = frames.clone();
@@ -2007,7 +2040,7 @@ mod tests {
         // Frame 2: the same copy and read; the texture stays the same one.
         gx.write(&s, mem, &mut markers);
         // Frame 3: the CPU has put something else there.
-        mem.write_bytes(address, &[1u8; 32]);
+        mem.write_bytes(address, &[2u8; 32]);
         let mut s = textured_triangle(address, texture::format::I8, 64, 32);
         s.extend(show());
         gx.write(&s, mem, &mut markers);
@@ -2039,12 +2072,12 @@ mod tests {
         const A8: u32 = 7 << 4;
         const HALF: u32 = 1 << 9;
 
-        // An A8 copy at half size (stored as I8, 64×32), read as I8: nothing goes to memory.
+        // An A8 copy at half size (stored as I8, 64×32), read as I8: its memory is cleared, and no more.
         let mut s = copy(address, 128, 64, A8 | HALF);
         s.extend(textured_triangle(address, texture::format::I8, 64, 32));
         s.extend(show());
         gx.write(&s, mem, &mut markers);
-        assert!(mem.bytes(address, 2048).unwrap().iter().all(|&b| b == 0));
+        assert!(only_cleared(mem, address, 2048));
         // Read as IA4, which takes each of its bytes for four bits of alpha and four of
         // intensity: the copy is asked back and written where the console has it, the frame
         // ending for that before anything of the draw is in it.
@@ -2102,8 +2135,49 @@ mod tests {
         let Command::CopyToTexture(c) = frames[0].commands[0] else { panic!("no copy: {:?}", frames[0].commands) };
         assert!(frames.iter().all(|f| f.commands.iter().all(|c| !matches!(c, Command::ReadCopy(_)))));
         assert_eq!(frames[1].uploads[0].rgba[..4], [0x33; 4]);
-        assert_eq!(mem.bytes(address, 64).unwrap(), [0u8; 64]);
+        assert!(only_cleared(mem, address, 64));
         assert_eq!(gx.frame.evictions, vec![c.id]);
+    }
+
+    #[test]
+    fn memory_loaded_again_as_it_was_before_a_copy_is_not_the_copys() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect_answering(&mut gx, [0x50; 4]);
+        let mut markers = Vec::new();
+        let address = 0x0010_0000;
+        const A8: u32 = 7 << 4;
+
+        // A scene was here, and is freed; the picture is copied into its place, to fade it out; and that is freed, and the
+        // same scene loaded where it was: every byte is as it was before the copy.
+        let scene: Vec<u8> = (0..2048).map(|i| (i * 7) as u8).collect();
+        mem.write_bytes(address, &scene);
+        let mut s = copy(address, 64, 32, A8);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        assert_ne!(mem.bytes(address, 2048).unwrap(), scene, "the copy lands on it, as on the console");
+        mem.write_bytes(address, &scene);
+        let mut s = textured_triangle(address + 64, texture::format::I8, 8, 8);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+
+        assert_eq!(mem.bytes(address, 2048).unwrap(), scene);
+        assert!(frames.lock().unwrap().iter().all(|f| f.commands.iter().all(|c| !matches!(c, Command::ReadCopy(_)))));
+    }
+
+    #[test]
+    fn a_copy_spaced_in_memory_leaves_what_is_between_its_rows() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        gx.set_sink(Box::new(drop));
+        let address = 0x0010_0000;
+        const A8: u32 = 7 << 4;
+        // 64 wide in I8: a row of blocks is 8 lines of 32 bytes. Here the next is 16 after it.
+        let mut s = load_bp(0x4D, 16);
+        s.extend(copy(address, 64, 32, A8));
+        gx.write(&s, mem, &mut Vec::new());
+        let written = |line: u32| mem.bytes(address + 32 * line, 32).unwrap();
+        assert!((0..64).all(|line| *written(line) == [if line % 16 < 8 { CLEARED[0] } else { 0 }; 32]));
     }
 
     #[test]
@@ -2123,7 +2197,7 @@ mod tests {
         gx.write(&s, mem, &mut markers);
         assert!(started.elapsed() < READBACK_WAIT);
         assert_eq!(gx.readback_failures, 2);
-        assert!(mem.bytes(address, 2048).unwrap().iter().all(|&b| b == 0));
+        assert!(only_cleared(mem, address, 2048));
         // The frame was ended for each of the two.
         assert_eq!(gx.frame_number, 3);
         // A third failure is the last: after it nothing is asked, and no frame ended for it.

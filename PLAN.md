@@ -6438,9 +6438,11 @@ errors.
   over an intensity copy, a larger texture the copy is a part of), or by the game's own code.
   Here a copy is written to memory when a texture is bound that reads the copy's memory some
   other way than as the copy itself (another format or size, or only overlapping it), and
-  nothing else has been written there since the copy was made (its memory is hashed when it is
-  made): the renderer hands the copy back at the console's size, each texel the average of what
-  it keeps for it (`Command::ReadCopy`, `fs_read` in `copy.wgsl`), the command stream encodes it
+  nothing else has been written there since the copy was made (its memory is cleared to 0x01 and
+  hashed when it is made; cleared, it tells when the game frees the copy and loads there the
+  very bytes it had before): the renderer hands the copy back at the
+  console's size, each texel the average of what it keeps for it
+  (`Command::ReadCopy`, `fs_read` in `copy.wgsl`), the command stream encodes it
   in the copy's format (`texture::encode_level`) and writes it, and the texture is then read
   from memory like any other; the copy still stands in for the texture it was made as. This
   costs the game a wait for the renderer: the frame so far is sent off (before anything of the
