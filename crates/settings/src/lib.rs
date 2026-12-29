@@ -2548,6 +2548,11 @@ pub struct LauncherSettings {
     /// Android: draw the game with the device's own graphics driver, though the player has put
     /// another one in the app.
     pub system_driver: bool,
+    /// Android: a folder of the player's own, outside the app, that the game files (its
+    /// `extracted` folder) and the HD texture pack (`hd/pack`) are read from in place of the app's
+    /// own folder, so that more than one copy of the app can share them. None: the app's folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_folder: Option<PathBuf>,
 }
 
 impl Default for LauncherSettings {
@@ -2557,6 +2562,7 @@ impl Default for LauncherSettings {
             music_track: String::new(),
             music_shuffle: false,
             system_driver: false,
+            game_folder: None,
         }
     }
 }
@@ -3820,5 +3826,13 @@ mod tests {
         assert_eq!(launcher_data_dir(Some(data.clone().into_os_string())), Some(data));
         assert_eq!(launcher_data_dir(Some(std::ffi::OsString::new())), None, "set, but empty");
         assert_eq!(launcher_data_dir(None), None);
+    }
+
+    #[test]
+    fn a_game_folder_of_the_players_own_is_kept_and_none_is_not_written() {
+        assert!(!Settings::default().to_toml().unwrap().contains("game_folder"));
+        let read = Settings::from_toml("[launcher]\ngame_folder = \"/storage/emulated/0/FaceShip\"\n").unwrap();
+        assert_eq!(read.launcher.game_folder, Some(PathBuf::from("/storage/emulated/0/FaceShip")));
+        assert_eq!(Settings::from_toml(&read.to_toml().unwrap()).unwrap().launcher.game_folder, read.launcher.game_folder);
     }
 }

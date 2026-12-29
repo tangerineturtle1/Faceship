@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod app_files;
+pub mod app_folder;
 pub mod audio;
 pub mod capture;
 pub mod extract;

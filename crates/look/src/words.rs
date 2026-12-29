@@ -1262,6 +1262,50 @@ pub const WORDS: &[(&str, &str, &str)] = &[
         "El juego usará {} la próxima vez que empiece.",
     ),
     ("The app's folder: {}", "Dossier de l'application : {}", "Carpeta de la aplicación: {}"),
+    // A folder of the player's own that the app reads the game from.
+    ("The app's own folder", "Le dossier de l'application", "La carpeta de la aplicación"),
+    ("Choose a folder...", "Choisir un dossier...", "Elegir una carpeta..."),
+    ("Use a folder of your own", "Utiliser votre propre dossier", "Usar una carpeta propia"),
+    (
+        "The game files can stay in a folder of your own, where every copy of this app on the device reads the same ones. Your saves and settings stay in each app.",
+        "Les fichiers du jeu peuvent rester dans votre propre dossier, où chaque copie de cette application sur l'appareil lit les mêmes. Vos sauvegardes et vos réglages restent dans chaque application.",
+        "Los archivos del juego pueden quedarse en una carpeta propia, donde cada copia de esta aplicación en el dispositivo lee los mismos. Tus partidas y tus ajustes se quedan en cada aplicación.",
+    ),
+    (
+        "To read them there, Android asks you to allow this app All files access. It reads only the game files and the HD texture pack from that folder, and Import Game Bundle puts them there.",
+        "Pour les lire là, Android vous demande d'autoriser l'accès à tous les fichiers pour cette application. Elle ne lit que les fichiers du jeu et le pack de textures HD dans ce dossier, et Importer un pack de jeu les y place.",
+        "Para leerlos allí, Android te pide que permitas a esta aplicación el acceso a todos los archivos. Solo lee los archivos del juego y el paquete de texturas HD de esa carpeta, e Importar paquete del juego los pone allí.",
+    ),
+    (
+        "In the folder, the game files are in extracted and the HD texture pack in hd/pack, as a game bundle has them.",
+        "Dans le dossier, les fichiers du jeu sont dans extracted et le pack de textures HD dans hd/pack, comme dans un pack de jeu.",
+        "En la carpeta, los archivos del juego están en extracted y el paquete de texturas HD en hd/pack, como en un paquete del juego.",
+    ),
+    ("All files access is off", "L'accès à tous les fichiers est désactivé", "El acceso a todos los archivos está desactivado"),
+    (
+        "This app reads a folder of your own only with All files access. Allow it for this app in Android's settings, then choose the folder again.",
+        "Cette application ne lit votre propre dossier qu'avec l'accès à tous les fichiers. Autorisez-le pour cette application dans les réglages d'Android, puis choisissez de nouveau le dossier.",
+        "Esta aplicación solo lee una carpeta propia con el acceso a todos los archivos. Permítelo para esta aplicación en los ajustes de Android y vuelve a elegir la carpeta.",
+    ),
+    ("This folder can't be used", "Ce dossier ne peut pas être utilisé", "Esta carpeta no se puede usar"),
+    (
+        "Choose a folder on this device's storage or its SD card: the game reads its files where they are.",
+        "Choisissez un dossier dans la mémoire de l'appareil ou sur sa carte SD : le jeu lit ses fichiers là où ils sont.",
+        "Elige una carpeta del almacenamiento del dispositivo o de su tarjeta SD: el juego lee sus archivos donde están.",
+    ),
+    (
+        "This app can't read the folder. Allow it All files access in Android's settings, or choose another.",
+        "Cette application ne peut pas lire ce dossier. Autorisez-lui l'accès à tous les fichiers dans les réglages d'Android, ou choisissez-en un autre.",
+        "Esta aplicación no puede leer la carpeta. Permítele el acceso a todos los archivos en los ajustes de Android, o elige otra.",
+    ),
+    (
+        "This folder holds the game files themselves. Put them in a folder named extracted inside the folder you choose, as a game bundle has them, and choose that one.",
+        "Ce dossier contient les fichiers du jeu eux-mêmes. Placez-les dans un dossier nommé extracted à l'intérieur du dossier que vous choisissez, comme dans un pack de jeu, et choisissez celui-ci.",
+        "Esta carpeta contiene los propios archivos del juego. Ponlos en una carpeta llamada extracted dentro de la carpeta que elijas, como en un paquete del juego, y elige esa.",
+    ),
+    ("The game is read from {}", "Le jeu est lu depuis {}", "El juego se lee desde {}"),
+    ("The game is read from the app's own folder", "Le jeu est lu depuis le dossier de l'application", "El juego se lee desde la carpeta de la aplicación"),
+    ("Game files and HD textures from: {}", "Fichiers du jeu et textures HD depuis : {}", "Archivos del juego y texturas HD desde: {}"),
     ("Game program needed", "Programme du jeu requis", "Falta el programa del juego"),
     ("Game program for another version", "Programme du jeu d'une autre version", "Programa del juego de otra versión"),
     (

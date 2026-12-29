@@ -10,6 +10,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.zip.CRC32
+import org.json.JSONException
+import org.json.JSONObject
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -36,6 +38,12 @@ fun interface BundleSource {
  * Every path is checked before anything is written (no `..`, absolute paths or backslashes) and
  * each file is capped at the size the zip states, so a crafted zip can't write elsewhere or
  * unpack to more than the free space checked up front.
+ *
+ * The game files and HD pack may go to a shared folder of the player's own instead of [home]
+ * (`import(source, shared)`), which more than one app can read. There the import is staged in a
+ * folder of this app's own ([sharedStagingName]), beside them so that it renames into place, and
+ * [SHARED_MARKER] says which bundle's files are in it, so that a bundle whose files are already
+ * there brings in only its library. The library always goes to the app ([library]).
  */
 class GameBundleImporter(
     private val home: File,
@@ -45,19 +53,43 @@ class GameBundleImporter(
     private val contract: Int = GameLibrary.FACESHIP_LIB_CONTRACT,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val maxTotalBytes: Long = MAX_TOTAL_BYTES,
+    /** This app's own staging folder in a shared folder, which other apps may import into too. */
+    private val sharedStagingName: String = STAGING_DIR + "-app",
 ) {
     private val mutex = Mutex()
-    private val staging: File get() = File(home, STAGING_DIR)
+
+    /** Where the import under the mutex puts the game files and HD pack. */
+    private class Place(val root: File, val staging: File, val shared: Boolean)
+
+    private var place = Place(home, File(home, STAGING_DIR), shared = false)
+    private val staging: File get() = place.staging
+
+    /** Says which shared folder an import is staged in, for [recover] after the app was closed. */
+    private val sharedNote: File get() = File(home, SHARED_NOTE)
 
     /** The game files and HD pack as the game reads them; the bundle's copies replace these. */
     private val targets: List<Pair<String, File>>
-        get() = listOf(STAGED_GAME_FILES to File(home, GAME_FILES_DIR), STAGED_HD_PACK to File(File(home, HD_DIR), HD_PACK_DIR))
+        get() = listOf(STAGED_GAME_FILES to File(place.root, GAME_FILES_DIR), STAGED_HD_PACK to File(File(place.root, HD_DIR), HD_PACK_DIR))
 
-    /** The bundle's contents in place, or a [BundleImportException]; cancellation is rethrown after cleaning up. */
-    suspend fun import(source: BundleSource, onProgress: (BundleProgress) -> Unit): Result<BundleImported> =
+    private fun placeIn(shared: File?): Place = when (shared) {
+        null -> Place(home, File(home, STAGING_DIR), shared = false)
+        else -> Place(shared, File(shared, sharedStagingName), shared = true)
+    }
+
+    /**
+     * The bundle's contents in place, or a [BundleImportException]; cancellation is rethrown after
+     * cleaning up. The game files and HD pack go to [shared] where it is given, else to the app.
+     */
+    suspend fun import(source: BundleSource, shared: File? = null, onProgress: (BundleProgress) -> Unit): Result<BundleImported> =
         withContext(io) {
             mutex.withLock {
+                place = placeIn(shared)
                 try {
+                    if (shared != null) {
+                        shared.mkdirs()
+                        home.mkdirs()
+                        sharedNote.writeText(shared.absolutePath)
+                    }
                     // An earlier import whose library is in is finished first: without the rest of
                     // it the new library would be left with the old game files.
                     if (halfIn()) withContext(NonCancellable) { commit() }
@@ -81,6 +113,7 @@ class GameBundleImporter(
                             onProgress(BundleProgress(BundlePhase.CleaningUp))
                             clearStaging()
                         }
+                        if (place.shared && !staging.exists()) sharedNote.delete()
                     }
                 }
             }
@@ -90,31 +123,50 @@ class GameBundleImporter(
     suspend fun recover(onProgress: (BundleProgress) -> Unit): Result<BundleRecovery> =
         withContext(io + NonCancellable) {
             mutex.withLock {
-                if (!staging.exists()) return@withLock Result.success(BundleRecovery.Nothing)
-                try {
-                    if (File(staging, READY_MARKER).isFile && stagedFoldersWhole()) {
-                        onProgress(BundleProgress(BundlePhase.Finishing))
-                        commit()
-                        Result.success(BundleRecovery.Finished)
-                    } else {
-                        onProgress(BundleProgress(BundlePhase.CleaningUp))
-                        Result.success(BundleRecovery.CleanedUp)
-                    }
-                } catch (e: BundleImportException) {
-                    Result.failure(e)
-                } catch (e: IOException) {
-                    Result.failure(BundleImportException(BundleProblem.CantSave, e))
-                } finally {
-                    if (!halfIn()) clearStaging()
+                val shared = runCatching { sharedNote.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let(::File)
+                val places = listOfNotNull(placeIn(null), shared?.let(::placeIn))
+                var found: Result<BundleRecovery> = Result.success(BundleRecovery.Nothing)
+                for (each in places) {
+                    place = each
+                    val one = recoverHere(onProgress)
+                    if (one.isFailure || one.getOrNull() != BundleRecovery.Nothing) found = one
                 }
+                if (shared != null && !File(shared, sharedStagingName).exists()) sharedNote.delete()
+                place = placeIn(null)
+                found
             }
         }
+
+    private suspend fun recoverHere(onProgress: (BundleProgress) -> Unit): Result<BundleRecovery> {
+        if (!staging.exists()) return Result.success(BundleRecovery.Nothing)
+        return try {
+            if (File(staging, READY_MARKER).isFile && stagedFoldersWhole()) {
+                onProgress(BundleProgress(BundlePhase.Finishing))
+                commit()
+                Result.success(BundleRecovery.Finished)
+            } else {
+                onProgress(BundleProgress(BundlePhase.CleaningUp))
+                Result.success(BundleRecovery.CleanedUp)
+            }
+        } catch (e: BundleImportException) {
+            Result.failure(e)
+        } catch (e: IOException) {
+            Result.failure(BundleImportException(BundleProblem.CantSave, e))
+        } finally {
+            if (!halfIn()) clearStaging()
+        }
+    }
 
     private class Plan(
         val manifest: GameBundleManifest,
         val library: BundleZipEntry,
         val files: List<Pair<BundleZipEntry, File>>,
         val folders: List<File>,
+        /** What [SHARED_MARKER] is to say once these are in place. */
+        val marker: SharedMarker,
+        /** The game files already in the shared folder are this bundle's: they stay as they are. */
+        val keepsGameFiles: Boolean,
+        val keepsHdPack: Boolean,
     ) {
         val totalFiles: Int get() = files.size + 1
         val totalBytes: Long get() = library.size + files.sumOf { it.first.size }
@@ -130,8 +182,8 @@ class GameBundleImporter(
         return channel.use {
             val zip = BundleZip(it)
             val entries = readingZip { zip.entries() }
-            val plan = plan(zip, entries)
-            val free = freeBytes(home)
+            val plan = plan(zip, entries, onProgress)
+            val free = freeBytes(place.root)
             val needed = plan.totalBytes + SPACE_MARGIN_BYTES
             if (free < needed) throw BundleImportException(BundleProblem.NoSpace(needed, free))
             staging.mkdirs()
@@ -144,12 +196,19 @@ class GameBundleImporter(
                 copyEntry(zip, entry, target, progress)
             }
             progress.report(force = true)
+            if (place.shared) writeMarker(File(staging, SHARED_MARKER), plan.marker)
             writeReady()
-            BundleImported(plan.manifest.gameId, plan.totalFiles, plan.totalBytes, plan.manifest.hd != null)
+            BundleImported(
+                plan.manifest.gameId,
+                plan.totalFiles,
+                plan.totalBytes,
+                hdPack = plan.manifest.hd != null && !plan.keepsHdPack,
+                gameFilesKept = plan.keepsGameFiles,
+            )
         }
     }
 
-    private fun plan(zip: BundleZip, entries: List<BundleZipEntry>): Plan {
+    private suspend fun plan(zip: BundleZip, entries: List<BundleZipEntry>, onProgress: (BundleProgress) -> Unit): Plan {
         if (entries.any { safeParts(it.name) == null }) throw BundleImportException(BundleProblem.UnsafePath)
         val manifestEntry = entries.firstOrNull { it.name == GameBundleManifest.FILE_NAME }
             ?: throw BundleImportException(BundleProblem.NoManifest)
@@ -178,13 +237,28 @@ class GameBundleImporter(
         if (hdPrefix != null && entries.none { it.name == hdPrefix + HD_MANIFEST }) {
             throw BundleImportException(BundleProblem.NoHdManifest)
         }
+        val gameEntries = entries.filter { it !== libraryEntry && it.name.startsWith(gamePrefix) }
+        val hdEntries = if (hdPrefix == null) emptyList() else entries.filter { it !== libraryEntry && it.name.startsWith(hdPrefix) }
+        val wanted = SharedMarker(manifest.gameId, fingerprint(gameEntries, gamePrefix), hdPrefix?.let { fingerprint(hdEntries, it) })
+        val there = if (place.shared) readMarker(File(place.root, SHARED_MARKER)) else null
+        val (gameLive, hdLive) = targets.map { it.second }
+        val keepsGameFiles = place.shared &&
+            keeps(there != null && there.gameId == manifest.gameId && there.gameFiles == wanted.gameFiles, gameLive, GAME_MARKER, gameEntries, gamePrefix, onProgress)
+        val keepsHdPack = place.shared && hdPrefix != null &&
+            keeps(there != null && there.hdPack == wanted.hdPack, hdLive, HD_MANIFEST, hdEntries, hdPrefix, onProgress)
+        // A part not in this bundle, or kept, is said as it was.
+        val marker = SharedMarker(
+            manifest.gameId,
+            wanted.gameFiles,
+            if (hdPrefix == null) there?.hdPack?.takeIf { File(hdLive, HD_MANIFEST).isFile } else wanted.hdPack,
+        )
         val files = mutableListOf<Pair<BundleZipEntry, File>>()
         val folders = mutableListOf<File>()
         for (entry in entries) {
             if (entry === libraryEntry) continue
             val (dir, prefix) = when {
-                entry.name.startsWith(gamePrefix) -> STAGED_GAME_FILES to gamePrefix
-                hdPrefix != null && entry.name.startsWith(hdPrefix) -> STAGED_HD_PACK to hdPrefix
+                entry.name.startsWith(gamePrefix) -> if (keepsGameFiles) continue else STAGED_GAME_FILES to gamePrefix
+                hdPrefix != null && entry.name.startsWith(hdPrefix) -> if (keepsHdPack) continue else STAGED_HD_PACK to hdPrefix
                 else -> continue
             }
             val rest = entry.name.removePrefix(prefix)
@@ -192,9 +266,9 @@ class GameBundleImporter(
             val target = inside(File(staging, dir), rest)
             if (entry.isDirectory) folders += target else files += entry to target
         }
-        folders += File(staging, STAGED_GAME_FILES)
-        if (hdPrefix != null) folders += File(staging, STAGED_HD_PACK)
-        val plan = Plan(manifest, libraryEntry, files, folders)
+        if (!keepsGameFiles) folders += File(staging, STAGED_GAME_FILES)
+        if (hdPrefix != null && !keepsHdPack) folders += File(staging, STAGED_HD_PACK)
+        val plan = Plan(manifest, libraryEntry, files, folders, marker, keepsGameFiles, keepsHdPack)
         if (plan.totalBytes > maxTotalBytes) throw BundleImportException(BundleProblem.TooLarge)
         return plan
     }
@@ -260,7 +334,9 @@ class GameBundleImporter(
      * meanwhile would leave part of it, and that part must never replace the player's game files.
      */
     private fun checkStaged() {
-        val whole = File(staging, STAGED_LIBRARY).isFile && File(File(staging, STAGED_GAME_FILES), GAME_MARKER).isFile
+        val gameFiles = File(staging, STAGED_GAME_FILES)
+        val kept = place.shared && !gameFiles.exists() && File(targets.first().second, GAME_MARKER).isFile
+        val whole = File(staging, STAGED_LIBRARY).isFile && (kept || File(gameFiles, GAME_MARKER).isFile)
         if (!whole) throw BundleImportException(BundleProblem.CantSave)
     }
 
@@ -297,7 +373,11 @@ class GameBundleImporter(
             }
             staged.delete()
         }
+        // Not said of files that are being replaced, until they are in place.
+        val marker = File(staging, SHARED_MARKER)
+        if (marker.isFile) File(place.root, SHARED_MARKER).delete()
         for ((name, live) in targets) swap(File(staging, name), live, File(staging, OLD_PREFIX + name))
+        if (marker.isFile) move(marker, File(place.root, SHARED_MARKER))
     }
 
     private fun swap(staged: File, live: File, old: File) {
@@ -352,6 +432,42 @@ class GameBundleImporter(
         staging.deleteRecursively()
     }
 
+    /**
+     * Whether the files of [entries] are already in [live] as the bundle has them: by [SHARED_MARKER]
+     * ([said]), else, for files copied in some other way, by each one's size and checksum.
+     */
+    private suspend fun keeps(
+        said: Boolean,
+        live: File,
+        marker: String,
+        entries: List<BundleZipEntry>,
+        prefix: String,
+        onProgress: (BundleProgress) -> Unit,
+    ): Boolean {
+        if (!File(live, marker).isFile) return false
+        if (said) return true
+        val files = entries.filter { !it.isDirectory && it.name != prefix }.map { it to File(live, it.name.removePrefix(prefix)) }
+        if (files.any { (entry, file) -> !file.isFile || file.length() != entry.size }) return false
+        val total = files.sumOf { it.first.size }
+        var done = 0L
+        val buffer = ByteArray(BUFFER_BYTES)
+        for ((entry, file) in files) {
+            val crc = CRC32()
+            FileInputStream(file).use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    crc.update(buffer, 0, read)
+                    done += read
+                }
+            }
+            if (crc.value != entry.crc) return false
+            onProgress(BundleProgress(BundlePhase.Checking, bytes = done, totalBytes = total))
+        }
+        return true
+    }
+
     /** A read from the zip that fails is the source's fault, not the device's. */
     private inline fun <T> readingZip(block: () -> T): T = try {
         block()
@@ -384,7 +500,60 @@ class GameBundleImporter(
         }
     }
 
+    /** What [SHARED_MARKER] says: the bundle the shared folder's files came from, by their checksums. */
+    internal data class SharedMarker(val gameId: String, val gameFiles: String, val hdPack: String?)
+
     companion object {
+        /** In a shared folder: which bundle's game files and HD pack are in it. */
+        const val SHARED_MARKER = "faceship-bundle.json"
+
+        /** In the app's folder: the shared folder an import is staged in, while it is. */
+        internal const val SHARED_NOTE = ".bundle-import-shared"
+
+        /**
+         * The files of [entries] under [prefix], by their names, sizes and checksums: the same for
+         * two bundles whose files are the same, however they were zipped.
+         */
+        internal fun fingerprint(entries: List<BundleZipEntry>, prefix: String): String {
+            val digest = MessageDigest.getInstance(SHA_256)
+            entries.filter { !it.isDirectory }
+                .map { Triple(it.name.removePrefix(prefix), it.size, it.crc) }
+                .sortedBy { it.first }
+                .forEach { (name, size, crc) -> digest.update("$name\u0000$size\u0000${"%08x".format(crc)}\n".toByteArray(Charsets.UTF_8)) }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun readMarker(file: File): SharedMarker? = try {
+            val json = JSONObject(file.readText())
+            if (json.getInt("format") != MARKER_FORMAT) {
+                null
+            } else {
+                SharedMarker(
+                    json.getString("game_id"),
+                    json.getString("game_files"),
+                    if (json.isNull("hd_pack")) null else json.getString("hd_pack"),
+                )
+            }
+        } catch (e: IOException) {
+            null
+        } catch (e: JSONException) {
+            null
+        }
+
+        private fun writeMarker(file: File, marker: SharedMarker) {
+            val json = JSONObject()
+                .put("format", MARKER_FORMAT)
+                .put("game_id", marker.gameId)
+                .put("game_files", marker.gameFiles)
+                .put("hd_pack", marker.hdPack ?: JSONObject.NULL)
+            FileOutputStream(file).use { out ->
+                out.write(json.toString(2).toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+        }
+
+        private const val MARKER_FORMAT = 1
+
         /** No disc and HD pack together come near this. */
         const val MAX_TOTAL_BYTES = 64L * 1024 * 1024 * 1024
 

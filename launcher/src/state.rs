@@ -485,6 +485,11 @@ impl State {
         // it held is kept beside it, and the player is told.
         let unreadable = Settings::keep_unreadable(&settings_path);
         let settings = Settings::load_or_default_from(&settings_path);
+        // The game files of a folder of the player's own, where they chose one.
+        let host = match (host, &settings.launcher.game_folder) {
+            (Some(host), Some(folder)) => Some(host.with_shared(Some(folder.clone()))),
+            (host, _) => host,
+        };
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -588,7 +593,7 @@ impl State {
 
     /// When no game files have been chosen yet and the launcher runs from a development
     /// checkout that has an extracted game, starts with that folder filled in (not yet saved).
-    /// In an app the game's folder is always the app's own.
+    /// In an app the game's folder is the app's own, or the player's own folder it reads.
     pub fn adopt_checkout_game_folder(&mut self) {
         if let Some(host) = &self.host {
             let folder = Some(host.game_folder()).filter(|folder| folder.is_dir());
@@ -614,8 +619,9 @@ impl State {
         // that it is not written over.
         self.take_in_disk();
         let mut on_disk = self.saved.clone();
-        // With the disc image and key it may have come from.
+        // With the disc image and key it may have come from, and the app's folder it is read from.
         on_disk.game = self.settings.game.clone();
+        on_disk.launcher.game_folder = self.settings.launcher.game_folder.clone();
         if on_disk.save_to(&self.settings_path).is_ok() {
             self.saved = on_disk;
         }

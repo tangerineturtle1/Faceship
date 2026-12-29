@@ -45,6 +45,13 @@ public class GameActivity extends ImmersiveActivity {
     /** With {@link #SYSTEM_DRIVER}: the device's own Vulkan driver, even where driver/ has one. */
     public static final String EXTRA_DRIVER = "driver";
     public static final String SYSTEM_DRIVER = "system";
+    /**
+     * A folder of the player's own (a String path) the game files ({@code extracted}) and the HD
+     * pack ({@code hd/pack}) are read from instead of the app's; empty or absent for the app's.
+     */
+    public static final String EXTRA_GAME_FOLDER = "game_folder";
+    private static final String HD_PACK = "hd/pack";
+    private static final String HD_PACK_VAR = "SB4_HD_PACK";
     private static final String ENV_FLAG = "--android-env";
     private static final String SDL_LIBRARY = "SDL3";
 
@@ -114,13 +121,20 @@ public class GameActivity extends ImmersiveActivity {
     @Override
     protected String[] getArguments() {
         File home = AppFolder.appFolder(this);
+        Intent intent = getIntent();
+        String shared = intent == null ? null : intent.getStringExtra(EXTRA_GAME_FOLDER);
+        File games = shared == null || shared.isEmpty() ? home : new File(shared);
         List<String> args = new ArrayList<>(Arrays.asList(
             "--android-home", home.getAbsolutePath(),
-            "--disc", new File(home, GAME_FILES).getAbsolutePath(),
+            "--disc", new File(games, GAME_FILES).getAbsolutePath(),
             "--nand", new File(home, SAVES).getAbsolutePath(),
             // The app's language, which the game and its menu read from LANG as on other systems.
             ENV_FLAG, "LANG=" + HomeActivity.systemLanguage()));
-        Intent intent = getIntent();
+        File sharedPack = new File(games, HD_PACK);
+        if (games != home && sharedPack.isDirectory()) {
+            // In the place of the app's own, which the game looks for where this is not set.
+            args.addAll(Arrays.asList(ENV_FLAG, HD_PACK_VAR + "=" + sharedPack.getAbsolutePath()));
+        }
         if (intent == null || !SYSTEM_DRIVER.equals(intent.getStringExtra(EXTRA_DRIVER))) {
             args.addAll(driverArguments(new File(home, DRIVER)));
         }

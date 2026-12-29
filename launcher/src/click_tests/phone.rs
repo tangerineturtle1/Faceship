@@ -57,9 +57,9 @@ fn an_app_has_its_own_game_files_screen() {
     assert_eq!(h.state.screen, Screen::Files);
     // Nothing is chosen by its path.
     assert!(h.ctx.read_response(Id::new(("browse", PathTarget::ExtractedDir))).is_none());
-    h.click(line(6));
-    assert_eq!(calls.calls("licences"), [["Licenses"]]);
     h.click(line(7));
+    assert_eq!(calls.calls("licences"), [["Licenses"]]);
+    h.click(line(8));
     assert_eq!(h.state.screen, Screen::Home);
     // No Updates screen: Quit is the line after Music.
     h.click(Id::new("home_menu").with(5usize));
@@ -111,20 +111,20 @@ fn the_players_disc_image_is_checked_and_asks_for_its_key() {
     h.state.screen = Screen::Files;
     h.frame(vec![]);
     // Nothing picked, nothing done.
-    h.click(line(1));
+    h.click(line(2));
     until(&mut h, "the answer", |s| !s.app.picking());
     assert!(h.state.modal.is_none() && h.state.extraction.is_none());
     // Not a disc image.
     let notes = h.game.join("notes.txt");
     std::fs::write(&notes, "not a disc image at all, though it is long enough to look like one").unwrap();
     calls.answer("pick", &format!("path:{}", notes.display()));
-    h.click(line(1));
+    h.click(line(2));
     until(&mut h, "the answer", |s| !s.app.picking());
     assert_eq!(h.state.modal.take().unwrap().title, "This disc image can't be used");
     // What the system's file picker could not open.
     calls.fail("pick", "No such document");
     h.frame(vec![]);
-    h.click(line(1));
+    h.click(line(2));
     until(&mut h, "the answer", |s| !s.app.picking());
     assert_eq!(h.state.modal.take().unwrap().lines, ["No such document"]);
     // One that is encrypted asks for its key, and backing out of that extracts nothing.
@@ -134,6 +134,58 @@ fn the_players_disc_image_is_checked_and_asks_for_its_key() {
     calls.answer("pick", "");
     h.click(Id::new(("app_key_button".to_string(), 1usize)));
     assert!(!h.state.app.busy() && h.state.extraction.is_none());
+}
+
+#[test]
+fn the_game_is_read_from_a_folder_of_the_players_own() {
+    let (mut h, calls) = app("app-folder");
+    let settings_path = h.state.settings_path.clone();
+    let shared = h.game.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    h.state.screen = Screen::Files;
+    h.frame(vec![]);
+    // Said first, and nothing asked of Android where the player backs out.
+    h.click(line(1));
+    let list = h.state.popup.take().unwrap();
+    assert_eq!(list.items, ["The app's own folder", "Choose a folder..."]);
+    h.state.popup_result = Some((list.id, 1));
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert!(h.state.app.busy());
+    h.click(Id::new(("app_folder_button".to_string(), 1usize)));
+    assert!(!h.state.app.busy() && calls.calls("game_folder").is_empty());
+    // Without All files access.
+    calls.answer("game_folder", "no_access");
+    h.state.popup_result = Some((list.id, 1));
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(Id::new(("app_folder_button".to_string(), 0usize)));
+    until(&mut h, "the answer", |s| !s.app.picking());
+    assert_eq!(h.state.modal.take().unwrap().title, "All files access is off");
+    // With it: the folder is read from, and kept.
+    calls.answer("game_folder", &format!("folder:{}", shared.display()));
+    h.state.popup_result = Some((list.id, 1));
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(Id::new(("app_folder_button".to_string(), 0usize)));
+    until(&mut h, "the answer", |s| !s.app.picking());
+    let host = h.state.host.clone().unwrap();
+    assert_eq!(host.shared(), Some(shared.as_path()));
+    assert_eq!(h.state.settings.launcher.game_folder.as_ref(), Some(&shared));
+    assert_eq!(Settings::load_from(&settings_path).unwrap().launcher.game_folder, Some(shared.clone()));
+    // Nothing is in it yet: an import fills it.
+    assert_eq!(h.state.settings.game.extracted_dir, None);
+    h.click(line(0));
+    assert_eq!(calls.calls("import"), [[shared.display().to_string()]]);
+    h.state.stop_import_and_wait(std::time::Duration::ZERO);
+    // And back to the app's own folder.
+    h.click(line(1));
+    let list = h.state.popup.take().unwrap();
+    assert_eq!(list.items[1], shared.display().to_string());
+    h.state.popup_result = Some((list.id, 0));
+    h.frame(vec![]);
+    assert_eq!(h.state.host.as_ref().unwrap().shared(), None);
+    assert_eq!(Settings::load_from(&settings_path).unwrap().launcher.game_folder, None);
 }
 
 #[test]
@@ -221,7 +273,7 @@ fn a_graphics_driver_is_installed_whole_or_not_at_all() {
     let pick = |h: &mut Harness, line_of_list: usize| {
         h.state.screen = Screen::Files;
         h.frame(vec![]);
-        h.click(line(5));
+        h.click(line(6));
         let id = h.state.popup.as_ref().expect("the list of drivers").id;
         h.state.popup = None;
         h.state.popup_result = Some((id, line_of_list));
@@ -273,7 +325,7 @@ fn a_save_goes_in_and_out_through_the_apps_file_picker() {
     h.state.screen = Screen::Files;
     h.frame(vec![]);
     // No folder to open: the list has a line less, and Delete Save is still Delete Save.
-    h.click(line(4));
+    h.click(line(5));
     let list = h.state.popup.take().unwrap();
     assert!(!list.items.iter().any(|i| i == "Open Save Folder") && list.items[3] == "Delete Save", "{:?}", list.items);
     // Exported: written where the app can read it, saved by the app, and the copy goes.
@@ -286,7 +338,7 @@ fn a_save_goes_in_and_out_through_the_apps_file_picker() {
     let other = h.game.join("other.bin");
     put(&other, &made_save(60, 9000));
     calls.answer("pick", &format!("path:{}", other.display()));
-    h.click(line(3));
+    h.click(line(4));
     let list = h.state.popup.take().unwrap();
     assert_eq!(list.items, ["Choose a save file..."]);
     h.state.popup_result = Some((list.id, 0));
