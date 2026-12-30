@@ -8077,28 +8077,36 @@ impl Renderer {
         // With MetalFX, the commands before it go first, signalling the shared semaphore, and
         // those after it wait for MetalFX's signal.
         let metal_part = metal_split.and_then(|(first, job)| self.upscale.as_mut().and_then(Upscale::metal_values).map(|values| (first, job, values)));
-        let before_metal: Vec<_> = match &metal_part {
-            Some((first, ..)) => scene.into_iter().chain([*first]).map(info).collect(),
-            None => Vec::new(),
+        // All submit arrays are bounded. Keep them alive on this stack until
+        // both queue submissions have consumed their borrowed slices.
+        let initial = metal_part.as_ref().map_or(cmd, |(first, ..)| *first);
+        let initial_commands = [info(scene.unwrap_or_default()), info(initial)];
+        let initial_commands = &initial_commands[usize::from(scene.is_none())..];
+        let final_command = [info(cmd)];
+        let commands = if metal_part.is_some() { &final_command[..] } else { initial_commands };
+
+        let mut waits = [vk::SemaphoreSubmitInfo::default(); 2];
+        let mut wait_count = 0;
+        let prior = match &metal_part {
+            Some((_, _, (semaphore, _, signal))) => {
+                Some(vk::SemaphoreSubmitInfo::default().semaphore(*semaphore).value(*signal).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS))
+            }
+            None => after_last,
         };
-        let cmd_infos: Vec<_> = match &metal_part {
-            Some(_) => vec![info(cmd)],
-            None => scene.into_iter().chain([cmd]).map(info).collect(),
-        };
-        let mut waits = Vec::new();
-        if let Some((_, _, (semaphore, _, signal))) = &metal_part {
-            waits.push(vk::SemaphoreSubmitInfo::default().semaphore(*semaphore).value(*signal).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS));
-        } else if let Some(wait) = after_last {
-            waits.push(wait);
+        if let Some(wait) = prior {
+            waits[wait_count] = wait;
+            wait_count += 1;
         }
-        let mut signals = Vec::new();
-        if let (Some(index), Some(sc)) = (target, &self.swapchain) {
+        let signal = if let (Some(index), Some(sc)) = (target, &self.swapchain) {
             // The image is first used by the blit (a transfer) or by the present pass (drawn on).
             let first_use = vk::PipelineStageFlags2::ALL_TRANSFER | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
-            waits.push(vk::SemaphoreSubmitInfo::default().semaphore(self.frames[f].acquired).stage_mask(first_use));
-            signals.push(vk::SemaphoreSubmitInfo::default().semaphore(sc.rendered[index as usize]).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS));
-        }
-        let submit = vk::SubmitInfo2::default().command_buffer_infos(&cmd_infos).wait_semaphore_infos(&waits).signal_semaphore_infos(&signals);
+            waits[wait_count] = vk::SemaphoreSubmitInfo::default().semaphore(self.frames[f].acquired).stage_mask(first_use);
+            wait_count += 1;
+            Some(vk::SemaphoreSubmitInfo::default().semaphore(sc.rendered[index as usize]).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS))
+        } else {
+            None
+        };
+        let submit = vk::SubmitInfo2::default().command_buffer_infos(commands).wait_semaphore_infos(&waits[..wait_count]).signal_semaphore_infos(signal.as_slice());
         mark("recorded", None);
         // A picture for the window, with an upscaler that keeps the card busier than this thread
         // (DLSS and XeSS): the frame before is let finish first, as this one was recorded
@@ -8128,8 +8136,7 @@ impl Renderer {
         self.turn_to(Stage::Submitting);
         if let Some((_, job, (semaphore, wait, signal))) = &metal_part {
             let signalled = [vk::SemaphoreSubmitInfo::default().semaphore(*semaphore).value(*wait).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-            let waited: Vec<_> = after_last.into_iter().collect();
-            let first = vk::SubmitInfo2::default().command_buffer_infos(&before_metal).wait_semaphore_infos(&waited).signal_semaphore_infos(&signalled);
+            let first = vk::SubmitInfo2::default().command_buffer_infos(initial_commands).wait_semaphore_infos(after_last.as_slice()).signal_semaphore_infos(&signalled);
             unsafe { d.queue_submit2(self.gpu.queue, &[first], vk::Fence::null()) }.map_err(vk_err("submit the commands before MetalFX"))?;
             if let Some(upscale) = self.upscale.as_mut() {
                 upscale.run_metal(&self.gpu.device, job, *wait, *signal);
