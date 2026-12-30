@@ -100,6 +100,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: game
+      - name: Test Android tool discovery and APK checks offline
+        run: sh android/scripts/test-build-apk.sh
       - name: The stand-in for the game's code
         run: mkdir -p game/code && cp -r game/stand-in game/code/table
       # (Not --locked: the lock file names the generated crates too.)
@@ -179,3 +181,6 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7
+      - name: Check the native Mac renderer, controls and sound
+        if: runner.os == 'macOS'
+        run: cargo test --locked --lib -p sb4-gx -p sb4-render -p sb4-input -p sb4-audio
