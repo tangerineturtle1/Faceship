@@ -449,6 +449,8 @@ struct DrawJobs {
 /// then [`Pairing::fill`] at any point between them.
 #[derive(Default)]
 pub struct Pairing {
+    /// Different even when a frame is drawn again after rebuilding the pairing.
+    generation: u64,
     /// Per command of the later frame.
     draws: Vec<DrawJobs>,
     jobs: Vec<Job>,
@@ -1063,7 +1065,9 @@ impl Pairing {
         for (i, j) in pairs {
             match_of[j] = Some(i);
         }
-        let mut pairing = Pairing { draws: vec![DrawJobs::default(); b.commands.len()], camera: view.as_ref().map(|v| v.motion), ..Default::default() };
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut pairing = Pairing { generation, draws: vec![DrawJobs::default(); b.commands.len()], camera: view.as_ref().map(|v| v.motion), ..Default::default() };
         let mut jobs: HashMap<Job, Option<u32>> = HashMap::default();
         jobs.reserve(in_b.len());
         let mut bones: HashMap<(u32, u32, bool), Bones> = HashMap::default();
@@ -1322,19 +1326,37 @@ impl Between<'_> {
     }
 }
 
+/// The motion block in one GPU slot. Its starting point depends on whether
+/// the current picture is interpolated. A pairing fixes both frames and offsets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MotionStamp {
+    generation: u64,
+    shown: u32,
+    after_current: bool,
+}
+
 impl crate::renderer::Blend for Between<'_> {
     fn words(&self) -> usize {
         self.pairing.words() * (usize::from(self.t.is_some()) + usize::from(self.shown.is_some()))
     }
 
     fn fill(&self, out: &mut [u32]) {
+        self.fill_slot(out, None);
+    }
+
+    fn fill_slot(&self, out: &mut [u32], old: Option<MotionStamp>) -> Option<MotionStamp> {
         let (now, shown) = out.split_at_mut(if self.t.is_some() { self.pairing.words() } else { 0 });
         if let Some(t) = self.t {
             self.pairing.fill(self.before, self.current, t, now);
         }
-        if let Some(t) = self.shown {
+        let t = self.shown?;
+        let stamp = MotionStamp { generation: self.pairing.generation, shown: t.to_bits(), after_current: self.t.is_some() };
+        // Until the upscaler takes another picture its reference time stays
+        // fixed, even as the current interpolation changes each render.
+        if stamp.generation == 0 || old != Some(stamp) {
             self.pairing.fill_for_motion(self.before, self.current, t, shown);
         }
+        Some(stamp)
     }
 
     fn layout(&self) -> u32 {
@@ -1690,6 +1712,49 @@ pub(crate) mod tests {
             at += job.len();
         }
         assert_eq!(at, p.words());
+    }
+
+    #[test]
+    fn a_slot_reuses_motion_only_for_the_same_pair_time_and_layout() {
+        use crate::renderer::Blend;
+        let a = frame(&[(0x100, 0.0), (0x200, 10.0)]);
+        let b = frame(&[(0x100, 4.0), (0x200, 10.0)]);
+        let p = Pairing::new(&a, &b, None);
+        let q = Pairing::new(&a, &b, None);
+        assert!(p.words() > 0);
+        let mut old = None;
+        let mut slot = vec![0; 2 * p.words()];
+        for (pairing, t, shown, reused) in [
+            (&p, Some(0.1), Some(-0.5), false),
+            (&p, Some(0.3), Some(-0.5), true),
+            (&p, Some(0.6), Some(0.1), false),
+            (&p, None, Some(0.1), false),
+            (&q, None, Some(0.1), false),
+            (&q, Some(0.6), None, false),
+            (&q, Some(0.8), Some(0.1), false),
+        ] {
+            let blend = Between { pairing, before: &a, current: &b, t, shown };
+            let out = &mut slot[..blend.words()];
+            let mut full = out.to_vec();
+            blend.fill(&mut full);
+            let next = blend.fill_slot(out, old);
+            assert_eq!(next.is_some() && old == next, reused);
+            assert_eq!(out, full);
+            old = next;
+        }
+
+        // A matching key must actually skip writing the reference blocks.
+        // Find a word the motion pass writes, even if it uses a sparse matrix.
+        let blend = Between { pairing: &p, before: &a, current: &b, t: Some(0.1), shown: Some(0.0) };
+        slot.fill(0xDEAD_BEEF);
+        let stamp = blend.fill_slot(&mut slot, None);
+        let live = p.words() + slot[p.words()..].iter().position(|&v| v != 0xDEAD_BEEF).unwrap();
+        let original = slot[live];
+        slot[live] = 0xDEAD_BEEF;
+        blend.fill_slot(&mut slot, stamp);
+        assert_eq!(slot[live], 0xDEAD_BEEF);
+        blend.fill_slot(&mut slot, None);
+        assert_eq!(slot[live], original);
     }
 
     /// The renderer works out a frame's materials once and keeps them for the pictures between

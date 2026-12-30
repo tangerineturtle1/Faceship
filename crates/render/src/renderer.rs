@@ -1258,6 +1258,8 @@ struct PerFrame {
     geometry_garbage: Vec<Placement>,
     /// The game frame whose vertices, indices and register words the buffers hold (0: none).
     holds: u64,
+    // Valid only for the current contents of this frame slot’s register buffer.
+    motion_stamp: Option<crate::interpolate::MotionStamp>,
     /// Timestamps of the work recorded for this frame, for the overlay's GPU time: when it
     /// starts, just before and just after the picture is put on the swapchain image, and when
     /// it ends; then, for the frame log, before and after the upscaler's work (copies, barriers
@@ -2292,6 +2294,11 @@ pub trait Blend {
     /// Writes them into `out`, which is that long: in order, each word at most once and none
     /// read, as `out` is the GPU's memory. (Words nothing reads may be left as they were.)
     fn fill(&self, out: &mut [u32]);
+    /// Reuse the previous picture's matrices only if this same slot still contains them.
+    fn fill_slot(&self, out: &mut [u32], _old: Option<crate::interpolate::MotionStamp>) -> Option<crate::interpolate::MotionStamp> {
+        self.fill(out);
+        None
+    }
     /// Each command's blocks (a command without draws has any; none at all: the frame's own).
     fn blocks(&self) -> &[Blocks];
     /// Between the same two frames, what [`Blend::words`], [`Blend::blocks`] and the draws' blocks in
@@ -2331,6 +2338,10 @@ impl Blend for Remembering<'_> {
 
     fn fill(&self, out: &mut [u32]) {
         self.blend.fill(out);
+    }
+
+    fn fill_slot(&self, out: &mut [u32], old: Option<crate::interpolate::MotionStamp>) -> Option<crate::interpolate::MotionStamp> {
+        self.blend.fill_slot(out, old)
     }
 
     fn blocks(&self) -> &[Blocks] {
@@ -4198,6 +4209,7 @@ impl Renderer {
                 garbage: Vec::new(),
                 geometry_garbage: Vec::new(),
                 holds: 0,
+                motion_stamp: None,
                 queries: if gpu.timestamp_bits > 0 {
                     let info = vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(QUERIES);
                     unsafe { d.create_query_pool(&info, None) }.map_err(vk_err("create query pool"))?
@@ -7263,14 +7275,19 @@ impl Renderer {
                 pf.indices.write(0, index_bytes);
                 pf.consts.write(0, const_bytes);
                 pf.holds = frame.number;
+                pf.motion_stamp = None;
             }
             // The blended blocks go straight into the buffer, after the frame's own words.
             if let Some(blend) = blended {
                 let blending = self.log.is_some().then(Instant::now);
-                blend.fill(pf.consts.words_mut(const_bytes.len(), extra_words));
+                let previous = pf.motion_stamp.take();
+                pf.motion_stamp = blend.fill_slot(pf.consts.words_mut(const_bytes.len(), extra_words), previous);
                 if let (Some(log), Some(blending)) = (self.log.as_mut(), blending) {
                     log.blend_us = stats::us(blending.elapsed());
                 }
+            } else {
+                // The jitter and eye registers below overwrite the previous blend.
+                pf.motion_stamp = None;
             }
             let [across, down] = self.upscale_now.jitter;
             pf.consts.words_mut(const_bytes.len() + 4 * extra_words, JITTER_WORDS).copy_from_slice(&[across.to_bits(), down.to_bits(), 0, 0]);
