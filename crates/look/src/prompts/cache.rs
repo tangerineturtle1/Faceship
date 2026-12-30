@@ -185,7 +185,7 @@ fn store(dir: &Path, pictures: &BitmapFont, text: &BitmapFont) -> io::Result<Pat
         .ok_or_else(|| io::Error::other("the button font is incomplete"))?;
     std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let write = || -> io::Result<()> {
+    let mut write = || -> io::Result<()> {
         let mut file = BufWriter::new(File::create(&tmp)?);
         file.write_all(MAGIC)?;
         file.seek(SeekFrom::Start(8 + 16 * keys.len() as u64))?;
