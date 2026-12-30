@@ -429,7 +429,7 @@ impl State {
             .map(|line| match line {
                 Line::Bundle if self.app.importing() => MenuItem::new("Stop Importing").enabled(stoppable),
                 Line::Bundle => MenuItem::new("Import Game Bundle").enabled(self.extraction.is_none()),
-                Line::Disc => MenuItem::new("Extract Disc Image").enabled(self.extraction.is_none() && !self.app.importing()),
+                Line::Disc => MenuItem::new("Build from Disc Image").enabled(self.extraction.is_none() && !self.app.importing()),
                 Line::Reload => MenuItem::new("Reload Look").enabled(can_reload),
                 Line::ImportSave => MenuItem::new("Import Save"),
                 Line::SaveOptions => MenuItem::new("Save Options"),
@@ -486,7 +486,7 @@ impl State {
             rows.note(
                 ui,
                 cx,
-                "A game bundle is made on your computer from your own disc. It brings the game files, the game program and the HD texture pack. Your disc image has the game files only.",
+                "Build from your disc image on this phone, or import a game bundle from a computer. Both include HD controller prompts.",
                 color::DIM,
             );
             rows.space(8.0);
@@ -529,15 +529,15 @@ impl State {
 pub(crate) fn ask_for_game(state: &mut State, host: &Host, problem: Option<&str>) -> bool {
     let language = state.settings.play.language;
     let say = move |text: &str| sb4_look::words::say_in(language, text);
-    const ABOUT: &str = "This app plays your own copy of the game, and draws everything on screen from its files.\n\nGame bundle: made on your computer from your own disc. It brings the game files, the game program and the HD texture pack.\nDisc image: the game files only. The game program still has to come in a game bundle.";
+    const ABOUT: &str = "Build the game on this phone from your own disc image. No computer is required.\n\nYou can also import a game bundle from a computer, including the optional HD texture pack.";
     let about = match problem {
         Some(problem) => format!("{}\n\n{}", say(problem), say(ABOUT)),
         None => say(ABOUT),
     };
-    let choice = host.ask(crate::app::WINDOW_TITLE, &about, &[&say("Game bundle"), &say("Disc image"), &say("Close")]);
+    let choice = host.ask(crate::app::WINDOW_TITLE, &about, &[&say("Build from Disc Image"), &say("Game bundle"), &say("Close")]);
     let done = match choice {
-        Some(0) => import_at_start(host, &say),
-        Some(1) => extract_at_start(host, &say),
+        Some(0) => extract_at_start(host, &say),
+        Some(1) => import_at_start(host, &say),
         _ => return false,
     };
     host.progress_ended();

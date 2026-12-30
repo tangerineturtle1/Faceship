@@ -1253,7 +1253,7 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     // The Game Files screen of the app on Android, and its first start.
     ("Import Game Bundle", "Importer un pack de jeu", "Importar paquete del juego"),
     ("Stop Importing", "Arrêter l'importation", "Detener la importación"),
-    ("Extract Disc Image", "Extraire une image disque", "Extraer imagen de disco"),
+    ("Build from Disc Image", "Créer depuis une image disque", "Compilar desde imagen de disco"),
     ("Graphics Driver", "Pilote graphique", "Controlador gráfico"),
     ("Graphics driver", "Pilote graphique", "Controlador gráfico"),
     ("Licenses", "Licences", "Licencias"),
@@ -1262,15 +1262,15 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("{} is uninstalled.", "{} est désinstallé.", "{} está desinstalado."),
     ("Your game files are not here yet", "Les fichiers de votre jeu ne sont pas encore là", "Los archivos de tu juego aún no están aquí"),
     (
-        "A game bundle is made on your computer from your own disc. It brings the game files, the game program and the HD texture pack. Your disc image has the game files only.",
-        "Un pack de jeu se crée sur votre ordinateur à partir de votre propre disque. Il apporte les fichiers du jeu, le programme du jeu et le pack de textures HD. Votre image disque n'a que les fichiers du jeu.",
-        "El paquete del juego se crea en tu ordenador a partir de tu propio disco. Trae los archivos del juego, el programa del juego y el paquete de texturas HD. Tu imagen de disco solo tiene los archivos del juego.",
+        "Build from your disc image on this phone, or import a game bundle from a computer. Both include HD controller prompts.",
+        "Créez le jeu sur ce téléphone à partir de votre image disque ou importez un pack depuis un ordinateur. Les deux incluent les indications de manette en HD.",
+        "Compila el juego en este teléfono desde tu imagen de disco o importa un paquete desde un ordenador. Ambos incluyen los botones del mando en HD.",
     ),
     ("Ready to play", "Prêt à jouer", "Listo para jugar"),
     (
-        "The game program is made on your computer from your own disc. Import the game bundle that has it on the Game Files screen.",
-        "Le programme du jeu se crée sur votre ordinateur à partir de votre propre disque. Importez le pack de jeu qui le contient sur l'écran Fichiers du jeu.",
-        "El programa del juego se crea en tu ordenador a partir de tu propio disco. Importa el paquete del juego que lo contiene en la pantalla Archivos del juego.",
+        "Build from your disc image or import a game bundle on the Game Files screen.",
+        "Créez le jeu depuis votre image disque ou importez un pack dans Fichiers du jeu.",
+        "Compila el juego desde tu imagen de disco o importa un paquete en Archivos del juego.",
     ),
     (
         "Your game files are the {} version, and the game program is for the {} version. Import a game bundle made from your disc.",
@@ -1461,9 +1461,9 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("Reading your disc image...", "Lecture de votre image disque...", "Leyendo tu imagen de disco..."),
     ("Exported your save.", "Votre sauvegarde a été exportée.", "Partida exportada."),
     (
-        "This app plays your own copy of the game, and draws everything on screen from its files.\n\nGame bundle: made on your computer from your own disc. It brings the game files, the game program and the HD texture pack.\nDisc image: the game files only. The game program still has to come in a game bundle.",
-        "Cette application joue votre propre copie du jeu, et dessine tout ce qui est à l'écran avec ses fichiers.\n\nPack de jeu : créé sur votre ordinateur à partir de votre propre disque. Il apporte les fichiers du jeu, le programme du jeu et le pack de textures HD.\nImage disque : les fichiers du jeu seulement. Le programme du jeu doit encore venir d'un pack de jeu.",
-        "Esta aplicación juega tu propia copia del juego y dibuja todo lo que hay en pantalla con sus archivos.\n\nPaquete del juego: se crea en tu ordenador a partir de tu propio disco. Trae los archivos del juego, el programa del juego y el paquete de texturas HD.\nImagen de disco: solo los archivos del juego. El programa del juego tiene que venir en un paquete del juego.",
+        "Build the game on this phone from your own disc image. No computer is required.\n\nYou can also import a game bundle from a computer, including the optional HD texture pack.",
+        "Créez le jeu directement sur ce téléphone avec votre image disque, sans ordinateur.\n\nVous pouvez aussi importer un pack depuis un ordinateur, avec les textures HD en option.",
+        "Compila el juego en este teléfono con tu propia imagen de disco. No necesitas un ordenador.\n\nTambién puedes importar un paquete desde un ordenador con las texturas HD opcionales.",
     ),
     ("Game bundle", "Pack de jeu", "Paquete del juego"),
     ("Something went wrong", "Un problème est survenu", "Algo ha salido mal"),

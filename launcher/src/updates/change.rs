@@ -256,6 +256,10 @@ impl State {
 
     /// The version the game's program was built for, as last read.
     pub fn program_version(&self) -> Option<Region> {
+        // The phone engine selects a region from the player's validated program at launch.
+        if matches!(&self.program, Some(crate::host::Program::Ready(path)) if path.file_name().is_some_and(|n| n == "libfaceship_engine.so")) {
+            return self.files_version;
+        }
         self.updates.change.built.region()
     }
 

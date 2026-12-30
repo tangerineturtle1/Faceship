@@ -29,7 +29,8 @@ unsafe extern "Rust" {
 
 /// Where the game keeps the current stage: this holds the game's system object, whose field `0x24` is the scene
 /// controller's record: the scene's name at 0, the stage's name at `0x40` and its scenario at `0x80`.
-const SYSTEM: u32 = at(0x807d_0da4);
+#[inline]
+fn system() -> u32 { at(0x807d_0da4) }
 const CONTROLLER: u32 = 0x24;
 const STAGE_NAME: u32 = 0x40;
 const SCENARIO: u32 = 0x80;
@@ -102,7 +103,7 @@ fn call(c: &mut Cpu, f: fn(&mut Cpu)) -> u32 {
 
 /// The name of the current stage, from the game's scene controller: none before the first scene.
 fn stage_name(c: &mut Cpu) -> Option<String> {
-    let system = c.mem.r32(SYSTEM);
+    let system = c.mem.r32(system());
     if !ram(system) {
         return None;
     }
@@ -144,7 +145,7 @@ pub fn sample(c: &mut Cpu) {
     let Some(names) = state.names.get() else { return };
     // Before the first scene the name is empty: nothing to say yet.
     let Some(stage) = stage_name(c) else { return };
-    let system = c.mem.r32(SYSTEM);
+    let system = c.mem.r32(system());
     let controller = c.mem.r32(system + CONTROLLER);
     let mission = c.mem.r32(controller + SCENARIO);
     let (place, counted) = if stage == FILE_SELECT {

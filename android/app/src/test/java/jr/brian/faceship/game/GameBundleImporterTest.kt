@@ -101,6 +101,14 @@ class GameBundleImporterTest {
     private fun problem(result: Result<*>): BundleProblem =
         (result.exceptionOrNull() as BundleImportException).problem
 
+    @Test
+    fun `a bundle cannot install or select a phone program`() = runTest {
+        val file = bundle(extra = mapOf(GameLibrary.PHONE_IMAGE to byteArrayOf(1)))
+        importer().import(source(file)) {}.getOrThrow()
+        assertFalse(File(home, GameLibrary.PHONE_IMAGE).exists())
+        assertTrue(libraryFile.readBytes().contentEquals(library))
+    }
+
     private fun oldGame() {
         File(extracted, "sys").mkdirs()
         File(extracted, "sys/main.dol").writeText("old")

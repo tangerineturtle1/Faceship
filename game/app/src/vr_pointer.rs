@@ -43,7 +43,8 @@ const AIM_REACH: f32 = 30.0;
 static CURSOR_DEPTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The function table of Yoshi's lock-on mark (`YoshiTargetMark`).
-const YOSHI_TARGET_MARK: u32 = sb4_code::at(0x806F_A128);
+#[inline]
+fn yoshi_target_mark() -> u32 { sb4_code::at(0x806F_A128) }
 
 /// The scene's holder (r13 -25980) and from it the pointer's on/off controller (+0xC, +0xC), as
 /// `MR::isStarPointerModeHomeButton` finds it; its modes each have a requester (+0x4C, a word
@@ -206,7 +207,7 @@ pub fn hle_pointer_draw(c: &mut Cpu) {
 #[unsafe(no_mangle)]
 pub fn hle_layout_draw(c: &mut Cpu) {
     let this = c.r[3];
-    let yoshi = sb4_input::vr_view() != sb4_input::VR_THEATER && crate::warp::points(this, MARK_PLACE + 12) && c.mem.r32(this) == YOSHI_TARGET_MARK;
+    let yoshi = sb4_input::vr_view() != sb4_input::VR_THEATER && crate::warp::points(this, MARK_PLACE + 12) && c.mem.r32(this) == yoshi_target_mark();
     if yoshi {
         // Seen as far ahead of the camera as its target is.
         let saved = (c.r[3], c.r[4]);

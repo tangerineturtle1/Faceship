@@ -1,7 +1,7 @@
 #!/bin/sh
 # Writes the third-party notices the app shows (Licenses, on the launcher's Game Files screen) into
 # app/src/main/assets/licenses: the app's own license, SDL, libadrenotools and its linker library,
-# libarchive, every crate linked into libfaceship_front.so (android/front's Cargo.lock) and
+# libarchive, every crate linked into the launcher and the phone game runtime, and
 # every library in the release runtime classpath. Each text comes from the pinned source the build
 # uses, so run it after fetch-sdl.sh, build-front.sh and build-adrenotools.sh (before
 # assembleRelease). The output is committed: same inputs, same files. Needs python3 and cargo.

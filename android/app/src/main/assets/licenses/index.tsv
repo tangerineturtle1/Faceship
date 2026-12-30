@@ -170,6 +170,9 @@ rust	zlib-rs	0.6.9	Zlib	rust-zlib-rs.txt
 rust	zmij	1.0.23	MIT	rust-zmij.txt
 rust	zune-core	0.5.5	MIT OR Apache-2.0 OR Zlib	rust-zune-core.txt
 rust	zune-jpeg	0.5.17	MIT OR Apache-2.0 OR Zlib	rust-zune-core.txt
+rust	openxr	0.23.0	MIT OR Apache-2.0	rust-openxr.txt
+rust	openxr-sys	0.15.0	MIT OR Apache-2.0	rust-openxr-sys.txt
+rust	roxmltree	0.21.3	MIT OR Apache-2.0	rust-roxmltree.txt
 android	androidx.annotation:annotation	1.8.1	Apache-2.0	apache-2.0.txt
 android	androidx.annotation:annotation-experimental	1.4.1	Apache-2.0	apache-2.0.txt
 android	androidx.annotation:annotation-jvm	1.8.1	Apache-2.0	apache-2.0.txt

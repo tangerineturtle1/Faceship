@@ -15,6 +15,11 @@
 //! game's own still runs as recompiled: the interpreter calls it.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "phone")]
+pub mod mobile;
+#[cfg(feature = "phone")]
+pub use mobile::at;
+
 use sb4_ppc::{Ins, Op, spr};
 use sb4_runtime::{Cpu, GuestFn, Interpreter, Mem, Ps, lookup_function, ps};
 use std::collections::BTreeSet;

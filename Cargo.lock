@@ -3215,8 +3215,11 @@ dependencies = [
 name = "sb4-interp"
 version = "1.1.5"
 dependencies = [
+ "sb4-dol",
  "sb4-ppc",
+ "sb4-recomp",
  "sb4-runtime",
+ "sha2",
 ]
 
 [[package]]
@@ -3272,6 +3275,7 @@ dependencies = [
  "sb4-formats",
  "sb4-hd",
  "sb4-input",
+ "sb4-interp",
  "sb4-kits",
  "sb4-look",
  "sb4-sdl",

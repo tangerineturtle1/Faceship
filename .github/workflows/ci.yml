@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -77,7 +77,9 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --features sb4-interp/phone
+      - name: Link the phone runtime without generated game code
+        run: cargo build --locked --manifest-path android/engine/Cargo.toml --bin phone-test --features desktop-test
       # Clippy's errors (its deny-by-default lints) fail the run; its warnings are shown only.
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked

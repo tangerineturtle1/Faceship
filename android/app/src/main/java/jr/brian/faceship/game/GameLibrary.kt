@@ -1,6 +1,7 @@
 package jr.brian.faceship.game
 
 import android.content.Context
+import jr.brian.faceship.host.appFolder
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -51,6 +52,8 @@ sealed interface GameLibraryStatus {
 object GameLibrary {
     private const val DIR = "game"
     const val FILE_NAME = "libmain.so"
+    const val ENGINE = "libfaceship_engine.so"
+    const val PHONE_IMAGE = "extracted/sys/faceship.fbc"
     private const val LINK_FAILED = "link-failed"
     private const val CONTRACT_CHECKED = "contract-checked"
 
@@ -95,7 +98,18 @@ object GameLibrary {
     /** Reads a few bytes from disk: call it off the main thread where it matters. */
     @JvmStatic
     fun status(context: Context): GameLibraryStatus =
-        status(file(context), bundledFile(context), linkFailureMarker(context), contractMarker(context))
+        select(file(context), bundledFile(context), File(context.applicationInfo.nativeLibraryDir, ENGINE),
+            File(appFolder(context), PHONE_IMAGE), linkFailureMarker(context), contractMarker(context))
+
+    // A new phone build replaces extracted/ atomically. A bundle replaces it again.
+    // Only an APK-installed library or a checked private import can be loaded.
+    internal fun select(player: File, bundled: File, engine: File, image: File,
+                        failure: File? = null, marker: File? = null): GameLibraryStatus {
+        if (engine.isFile && (image.isFile || (!player.exists() && !bundled.exists()))) {
+            return check(engine, bundled = true, failure, marker)
+        }
+        return status(player, bundled, failure, marker)
+    }
 
     /**
      * The [player]'s copy if there is one, else the [bundled] one, else [GameLibraryStatus.Missing].

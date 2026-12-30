@@ -45,13 +45,15 @@ unsafe extern "Rust" {
 
 /// The video library's mark that no remote has been used since the last field (`VIResetRFIdle`
 /// clears it). While it stands, the console counts towards dimming the picture.
-const REMOTE_IDLE: u32 = at(0x807d_6824);
+#[inline]
+fn remote_idle() -> u32 { at(0x807d_6824) }
 
 /// The channels that can have a remote: the first player's and the second player's.
 const REMOTES: usize = 2;
 /// KPAD's block for channel 0; each channel's follows the one before (the library multiplies
 /// the channel by this size, as at 80547f08).
-const KPAD_CHANNEL0: u32 = at(0x8075_0a00);
+#[inline]
+fn kpad_channel0() -> u32 { at(0x8075_0a00) }
 const KPAD_CHANNEL_SIZE: u32 = 1672;
 /// In a channel's block: the game's connect callback, set with `KPADSetConnectCallback`.
 const KPAD_CONNECT_CALLBACK: u32 = 0x63C;
@@ -61,21 +63,27 @@ const KPAD_CONNECT_CALLBACK: u32 = 0x63C;
 const KPAD_REPEAT: u32 = 0x5EC;
 /// WPAD's block for channel 0, and its table of every channel's block (the library loads a
 /// channel's from it, as at 805eb5e8).
-const WPAD_CHANNEL0: u32 = at(0x8079_2c40);
-const WPAD_BLOCKS: u32 = at(0x8079_1c10);
+#[inline]
+fn wpad_channel0() -> u32 { at(0x8079_2c40) }
+#[inline]
+fn wpad_blocks() -> u32 { at(0x8079_1c10) }
 /// In a channel's block: the extension callback the game sets with `WPADSetExtensionCallback`.
 const WPAD_EXTENSION_CALLBACK: u32 = 0x8E4;
 /// The game's system object; its controller holder is at `[[this] + 0x20] + 0x24`.
-const GAME_SYSTEM: u32 = at(0x807d_0da4);
+#[inline]
+fn game_system() -> u32 { at(0x807d_0da4) }
 /// The console setting "Wii Remote rumble" as WPAD loaded it (a 32-bit BOOL).
-const MOTOR_ENABLED: u32 = at(0x807d_6b20);
+#[inline]
+fn motor_enabled() -> u32 { at(0x807d_6b20) }
 
 /// The game's own speaker state, one 64-byte record per channel; the first 32 bytes after the
 /// two flag bytes are the WENC encoder's state for the channel.
-const SPEAKER_CHANNEL0: u32 = at(0x8072_b728);
+#[inline]
+fn speaker_channel0() -> u32 { at(0x8072_b728) }
 const SPEAKER_CHANNEL_SIZE: u32 = 64;
 /// The speaker volume WPAD loaded from the console's settings (`BT.SPKV`, 0 to 127).
-const SPEAKER_VOLUME: u32 = at(0x807d_6b1f);
+#[inline]
+fn speaker_volume() -> u32 { at(0x807d_6b1f) }
 /// The speaker's sample rate: what the remote's configuration (rate value 2000) makes of its
 /// 12 MHz clock, and the rate the game's waves are made for.
 const SPEAKER_RATE: u32 = 6000;
@@ -102,12 +110,12 @@ fn connected(chan: u32) -> bool {
 }
 
 fn kpad_block(chan: u32) -> u32 {
-    KPAD_CHANNEL0 + KPAD_CHANNEL_SIZE * chan
+    kpad_channel0() + KPAD_CHANNEL_SIZE * chan
 }
 
 /// Which channel's speaker state `info` (the WENC encoder's state in it) belongs to.
 fn speaker_channel(info: u32) -> Option<u32> {
-    let offset = info.checked_sub(SPEAKER_CHANNEL0 + 2)?;
+    let offset = info.checked_sub(speaker_channel0() + 2)?;
     (offset % SPEAKER_CHANNEL_SIZE == 0 && offset / SPEAKER_CHANNEL_SIZE < REMOTES as u32).then_some(offset / SPEAKER_CHANNEL_SIZE)
 }
 
@@ -122,8 +130,10 @@ static READERS: Mutex<[Option<Reader>; REMOTES]> = Mutex::new([None, None]);
 /// to, for each of its four callers. Nothing else in the game reads it: the Star Ball's tilt
 /// reader (through a jump, so the return is into the reader), the picture of the remote in the
 /// Star Ball's lesson, Fluzzard's flight, and Fluzzard's lesson.
-const TILT_OF_STAR_BALL: [u32; 2] = [at(0x8044_0974), at(0x8044_80d0)];
-const TILT_OF_FLUZZARD: [u32; 2] = [at(0x8043_0808), at(0x8043_2258)];
+#[inline]
+fn tilt_of_star_ball() -> [u32; 2] { [at(0x8044_0974), at(0x8044_80d0)] }
+#[inline]
+fn tilt_of_fluzzard() -> [u32; 2] { [at(0x8043_0808), at(0x8043_2258)] }
 
 /// The stick as the game last read it, and the tilt that follows it.
 struct Tilt {
@@ -147,9 +157,9 @@ const RIDE_BEGINS: f32 = 1.0;
 
 /// Which ride a read of the acceleration is for, by where it returns to.
 fn tilt_ride(caller: u32) -> Option<Ride> {
-    if TILT_OF_STAR_BALL.contains(&caller) {
+    if tilt_of_star_ball().contains(&caller) {
         Some(Ride::StarBall)
-    } else if TILT_OF_FLUZZARD.contains(&caller) {
+    } else if tilt_of_fluzzard().contains(&caller) {
         Some(Ride::Fluzzard)
     } else {
         None
@@ -219,7 +229,7 @@ fn call_guest(c: &mut Cpu, function: u32, a: u32, b: u32) {
 /// on channel 0, alone on the second player's. Waits until its controller objects exist.
 fn announce(c: &mut Cpu, chan: u32) {
     let mem = c.mem;
-    let holder = r32(mem, GAME_SYSTEM)
+    let holder = r32(mem, game_system())
         .filter(|&p| p != 0)
         .and_then(|p| r32(mem, p + 0x20))
         .filter(|&p| p != 0)
@@ -236,8 +246,8 @@ fn announce(c: &mut Cpu, chan: u32) {
     call_guest(c, connect, chan, 0);
     // What is plugged into it: device type 1 is the Nunchuk, 0 nothing.
     let (block, device) = match chan {
-        0 => (WPAD_CHANNEL0, kpad::DEV_NUNCHUK),
-        _ => (r32(mem, WPAD_BLOCKS + 4 * chan).unwrap_or(0), kpad::DEV_CORE),
+        0 => (wpad_channel0(), kpad::DEV_NUNCHUK),
+        _ => (r32(mem, wpad_blocks() + 4 * chan).unwrap_or(0), kpad::DEV_CORE),
     };
     if let Some(extension) = Some(block).filter(|&b| b != 0).and_then(|b| r32(mem, b + WPAD_EXTENSION_CALLBACK)).filter(|&f| f != 0) {
         call_guest(c, extension, chan, device as u32);
@@ -305,7 +315,7 @@ pub fn hle_kpad_read_ex(c: &mut Cpu) {
     // quarter. The Wii Remote library, which sees no remote here, never says that one is used:
     // the sound went down in the middle of play, and stayed down. Nothing dims here, so the
     // remote always counts as used.
-    mem.w32(REMOTE_IDLE, 0);
+    mem.w32(remote_idle(), 0);
 
     if chan == 0 {
         let mut tilt = TILT.lock().unwrap_or_else(|e| e.into_inner());
@@ -390,7 +400,7 @@ pub fn hle_wpad_control_motor(c: &mut Cpu) {
         orig_fn_805eb9b0(c);
         return;
     }
-    let on = c.r[4] == 1 && c.mem.r32(MOTOR_ENABLED) != 0;
+    let on = c.r[4] == 1 && c.mem.r32(motor_enabled()) != 0;
     match c.r[3] {
         0 => sb4_input::rumble(on),
         1 => sb4_input::rumble_second(on),
@@ -591,7 +601,7 @@ pub fn hle_wpad_send_stream_data(c: &mut Cpu) {
     c.r[3] = match packet {
         Some(samples) => {
             // The remote's volume register is set from the console's speaker volume.
-            let gain = c.mem.r8(SPEAKER_VOLUME) as f32 / 127.0;
+            let gain = c.mem.r8(speaker_volume()) as f32 / 127.0;
             crate::speaker_push(chan, &samples, SPEAKER_RATE, gain);
             ERR_NONE
         }
@@ -613,9 +623,9 @@ mod tests {
         assert_eq!(kpad_block(1), at(0x8075_1088));
         assert_eq!(kpad_block(1) + KPAD_REPEAT, at(0x8075_1674));
         // The encoder's state is two bytes into a channel's 64-byte speaker record.
-        assert_eq!(speaker_channel(SPEAKER_CHANNEL0 + 2), Some(0));
-        assert_eq!(speaker_channel(SPEAKER_CHANNEL0 + 66), Some(1));
-        for info in [SPEAKER_CHANNEL0, SPEAKER_CHANNEL0 + 3, SPEAKER_CHANNEL0 + 130, 0, 0x8000_0000] {
+        assert_eq!(speaker_channel(speaker_channel0() + 2), Some(0));
+        assert_eq!(speaker_channel(speaker_channel0() + 66), Some(1));
+        for info in [speaker_channel0(), speaker_channel0() + 3, speaker_channel0() + 130, 0, 0x8000_0000] {
             assert_eq!(speaker_channel(info), None, "{info:#010x}");
         }
         // Only the two players' channels can have a virtual remote.

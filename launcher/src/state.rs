@@ -361,7 +361,7 @@ pub struct State {
 }
 
 /// What is said in an app that has no game program.
-pub const PROGRAM_NEEDED: &str = "The game program is made on your computer from your own disc. Import the game bundle that has it on the Game Files screen.";
+pub const PROGRAM_NEEDED: &str = "Build from your disc image or import a game bundle on the Game Files screen.";
 
 /// What is said in an app whose game program is of another version than the files.
 pub fn version_words(files: sb4_settings::Region, program: sb4_settings::Region) -> String {

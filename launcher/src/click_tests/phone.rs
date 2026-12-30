@@ -49,6 +49,17 @@ fn line(i: usize) -> Id {
 }
 
 #[test]
+fn the_on_device_engine_uses_the_disc_region() {
+    let (mut h, _) = app("phone-regions");
+    h.state.program = Some(Program::Ready("/native/libfaceship_engine.so".into()));
+    for &region in sb4_settings::Region::ALL.iter() {
+        h.state.files_version = Some(region);
+        assert_eq!(h.state.program_version(), Some(region));
+        assert_eq!(h.state.version_mismatch(), None);
+    }
+}
+
+#[test]
 fn an_app_has_its_own_game_files_screen() {
     let (mut h, calls) = app("app-files");
     assert_eq!(h.state.settings.game.extracted_dir.as_ref(), Some(&h.game), "the app's folder is the game's");

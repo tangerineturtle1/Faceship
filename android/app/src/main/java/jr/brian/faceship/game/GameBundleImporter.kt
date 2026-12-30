@@ -188,7 +188,8 @@ class GameBundleImporter(
                 else -> continue
             }
             val rest = entry.name.removePrefix(prefix)
-            if (rest.isEmpty()) continue
+            // Only the device compiler can select the phone runtime.
+            if (rest.isEmpty() || rest.equals("sys/faceship.fbc", ignoreCase = true)) continue
             val target = inside(File(staging, dir), rest)
             if (entry.isDirectory) folders += target else files += entry to target
         }

@@ -63,18 +63,21 @@ const LAYOUT_SPACE_WIDTH: f32 = 608.0;
 
 /// The narrowing anchored panes get on a 16:9 console (608/812), in the game's constant data.
 /// Its only reader is the layout setup at 0x8047bb20, which hands it to each layout's draw info.
-const HUD_SCALE: u32 = at(0x807e_14f4);
+#[inline]
+fn hud_scale() -> u32 { at(0x807e_14f4) }
 
 /// Layout units across a 16:9 picture for each unit layouts are made in (812/608), in the game's
 /// constant data. Its only reader, at 0x8047c8d0, places the sparkles and glows that go with a
 /// pane (a star bit collected by its counter) where the pane is.
-const EFFECT_SCALE: u32 = at(0x807e_14f8);
+#[inline]
+fn effect_scale() -> u32 { at(0x807e_14f8) }
 
 /// Half the 16:9 layout width (406), in the game's constant data. Its only reader, at 0x80493cf0,
 /// makes the point in the middle of the screen the pointer starts from.
-const SCREEN_CENTRE_X: u32 = at(0x807e_1738);
+#[inline]
+fn screen_centre_x() -> u32 { at(0x807e_1738) }
 
-/// nw4r layout draw info: the anchors' narrowing across (from [`HUD_SCALE`]), the flag byte,
+/// nw4r layout draw info: the anchors' narrowing across (from [`hud_scale()`]), the flag byte,
 /// and its "location adjust" bit.
 const DRAW_INFO_ADJUST_X: u32 = 0x44;
 const DRAW_INFO_FLAGS: u32 = 0x50;
@@ -98,10 +101,13 @@ const PANE_VISIBLE: u8 = 0x01;
 const PANE_LOCATION_ADJUST: u8 = 0x04;
 /// The class of a plain pane, which draws nothing itself, and of a picture (the others are text
 /// and windows).
-const NULL_PANE_VTABLE: u32 = at(0x8070_c3a0);
-const PICTURE_VTABLE: u32 = at(0x8070_c468);
+#[inline]
+fn null_pane_vtable() -> u32 { at(0x8070_c3a0) }
+#[inline]
+fn picture_vtable() -> u32 { at(0x8070_c468) }
 /// The class of a pane of text.
-const TEXT_VTABLE: u32 = at(0x8070_c4e0);
+#[inline]
+fn text_vtable() -> u32 { at(0x8070_c4e0) }
 
 /// How wide, as a share of a 16:9 screen, a pane must be on a 16:9 console to count as made to
 /// cover it. The game's backdrops are 810 to 832 units wide, against 812 for the screen.
@@ -147,7 +153,8 @@ static TRACE: AtomicBool = AtomicBool::new(false);
 static STORY_PAGE_CAMERA: AtomicBool = AtomicBool::new(false);
 
 /// Where the scene draw's call to set the story-book page's 15° field of view returns to.
-const STORY_PAGE_FOVY_RETURN: u32 = at(0x8045_251c);
+#[inline]
+fn story_page_fovy_return() -> u32 { at(0x8045_251c) }
 
 /// Development aid: print every layout pane's placement while `on` (`--trace-panes`).
 pub fn trace(on: bool) {
@@ -291,9 +298,9 @@ pub fn configure(mem: &Mem, aspect: f64, hud_at_edges: bool) {
     let width = layout_width(aspect);
     LAYOUT_WIDTH.store(width, Ordering::Relaxed);
     HUD_AT_EDGES.store(hud_at_edges, Ordering::Relaxed);
-    mem.wf32(HUD_SCALE, LAYOUT_SPACE_WIDTH / width as f32);
-    mem.wf32(EFFECT_SCALE, width as f32 / LAYOUT_SPACE_WIDTH);
-    mem.wf32(SCREEN_CENTRE_X, width as f32 / 2.0);
+    mem.wf32(hud_scale(), LAYOUT_SPACE_WIDTH / width as f32);
+    mem.wf32(effect_scale(), width as f32 / LAYOUT_SPACE_WIDTH);
+    mem.wf32(screen_centre_x(), width as f32 / 2.0);
 }
 
 /// Moves the HUD to the edges of a wider picture, or back into its centred 16:9 area, while
@@ -403,7 +410,7 @@ pub fn hle_prologue_init(c: &mut Cpu) {
 #[unsafe(no_mangle)]
 pub fn hle_set_fovy(c: &mut Cpu) {
     // (In a narrower picture the page runs past the sides, as on a console set to 4:3.)
-    let story_page = c.lr == STORY_PAGE_FOVY_RETURN && LAYOUT_WIDTH.load(Ordering::Relaxed) > NATIVE_WIDTH;
+    let story_page = c.lr == story_page_fovy_return() && LAYOUT_WIDTH.load(Ordering::Relaxed) > NATIVE_WIDTH;
     STORY_PAGE_CAMERA.store(story_page, Ordering::Relaxed);
     orig_fn_8001cf00(c);
     STORY_PAGE_CAMERA.store(false, Ordering::Relaxed);
@@ -502,7 +509,7 @@ fn anchored_above(mem: Mem, pane: u32) -> bool {
 /// Whether an anchored pane is a picture of a 16:9 screen's width at its own size: a backdrop,
 /// if it is drawn that wide too.
 fn backdrop_sized(mem: Mem, pane: u32) -> bool {
-    mem.r32(pane) == PICTURE_VTABLE && COVERS_16_9.contains(&(mem.rf32(pane + PANE_WIDTH) / NATIVE_WIDTH as f32))
+    mem.r32(pane) == picture_vtable() && COVERS_16_9.contains(&(mem.rf32(pane + PANE_WIDTH) / NATIVE_WIDTH as f32))
 }
 
 /// Whether `pane` or anything under it is an anchor.
@@ -541,8 +548,8 @@ fn all_text(mem: Mem, group: u32) -> bool {
             return false;
         }
         match mem.r32(p) {
-            TEXT_VTABLE => text = true,
-            NULL_PANE_VTABLE => {}
+            v if v == text_vtable() => text = true,
+            v if v == null_pane_vtable() => {}
             _ => return false,
         }
         let list = p + PANE_CHILDREN;
@@ -651,14 +658,14 @@ pub fn hle_pane_matrix(c: &mut Cpu) {
         }
     } else if banner.is_some() {
         // Narrowed with its group.
-    } else if mem.r32(pane) == TEXT_VTABLE {
+    } else if mem.r32(pane) == text_vtable() {
         // Text beside an anchor rather than under one (the countdown's "GO!") is a banner too:
         // it is narrowed about the pane it hangs from.
         let about = free_group(mem, pane).unwrap_or_else(|| mem.r32(pane + PANE_PARENT));
         if about != 0 {
             narrow(mem, m, mem.rf32(about + PANE_GLOBAL_MATRIX + 12), LAYOUT_SPACE_WIDTH / width as f32);
         }
-    } else if widen > 1.0 && mem.r32(pane) != NULL_PANE_VTABLE && mem.rf32(pane + PANE_WIDTH) < COVERS_PICTURE {
+    } else if widen > 1.0 && mem.r32(pane) != null_pane_vtable() && mem.rf32(pane + PANE_WIDTH) < COVERS_PICTURE {
         if let Some(group) = free_group(mem, pane) {
             // The group's matrix is as laid out still: it is narrowed once its children are.
             let origin = mem.rf32(group + PANE_GLOBAL_MATRIX + 12);
@@ -729,7 +736,7 @@ pub fn hle_pane_draw(c: &mut Cpu) {
     let class = mem.r32(pane);
     let hidden = width > NATIVE_WIDTH
         && !HUD_AT_EDGES.load(Ordering::Relaxed)
-        && class != NULL_PANE_VTABLE
+        && class != null_pane_vtable()
         && mem.r8(info + DRAW_INFO_FLAGS) & DRAW_INFO_LOCATION_ADJUST != 0
         && mem.r8(pane + PANE_FLAGS) & PANE_VISIBLE != 0
         && !backdrop_sized(mem, pane)
@@ -744,7 +751,7 @@ pub fn hle_pane_draw(c: &mut Cpu) {
         let why = if bar { "a cinema bar, in VR's view all round" } else { "past the 16:9 edge" };
         eprintln!("[panes] {info:08x} {:<16} not drawn: {why}", pane_name(mem, pane));
     }
-    mem.w32(pane, NULL_PANE_VTABLE);
+    mem.w32(pane, null_pane_vtable());
     orig_fn_805a7690(c);
     mem.w32(pane, class);
 }
@@ -752,7 +759,7 @@ pub fn hle_pane_draw(c: &mut Cpu) {
 /// Whether `pane` is one of the cutscenes' two cinema bars: the pictures `FrameU` and `FrameD`
 /// of the `CinemaFrame` pane (`LayoutData/CinemaFrame.arc`).
 fn cinema_bar(mem: Mem, pane: u32) -> bool {
-    if mem.r32(pane) != PICTURE_VTABLE {
+    if mem.r32(pane) != picture_vtable() {
         return false;
     }
     let parent = mem.r32(pane + PANE_PARENT);

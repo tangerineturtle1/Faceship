@@ -111,7 +111,13 @@ class BundleImports(
         val result = library.import(stream, onFinishing = { say(running(BundleProgress(BundlePhase.Finishing, bytes = bytes, totalBytes = bytes))) }) {
             say(running(BundleProgress(BundlePhase.Unpacking, bytes = it.copiedBytes, totalBytes = bytes)))
         }
-        return result.fold({ Result.success(false) }) { error ->
+        // An explicit standalone import switches back to the native program.
+        return result.fold({
+            val image = File(drops.parentFile, GameLibrary.PHONE_IMAGE)
+            if (image.isFile && !image.delete()) {
+                Result.failure(IOException("Could not switch from the phone build to the imported library"))
+            } else Result.success(false)
+        }) { error ->
             val problem = when (val why = (error as? LibraryImportException)?.problem) {
                 is ImportProblem.Unusable -> BundleProblem.LibraryUnusable(why.reason)
                 ImportProblem.CantRead -> BundleProblem.CantRead

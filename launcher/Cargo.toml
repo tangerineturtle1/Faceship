@@ -52,6 +52,7 @@ rfd = "0.15"
 pollster = { version = "0.4", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
+sb4-interp = { path = "../crates/interp", features = ["phone"] }
 # The same renderer without eframe, whose window library reads neither gamepads nor the keyboard
 # on the screen there: the window is SDL's (`src/sdl_window.rs`).
 egui-wgpu = { version = "0.29", default-features = false }

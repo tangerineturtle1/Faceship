@@ -95,8 +95,10 @@ const LAYOUT_CHOSEN: u32 = 0x34;
 
 /// The layout's states `WaitScenarioSelect` (waiting for a click on a star) and `Decide` (a star was clicked): their nerve
 /// objects.
-const NERVE_WAIT_SELECT: u32 = at(0x807d_57b4);
-const NERVE_DECIDE: u32 = at(0x807d_57bc);
+#[inline]
+fn nerve_wait_select() -> u32 { at(0x807d_57b4) }
+#[inline]
+fn nerve_decide() -> u32 { at(0x807d_57bc) }
 
 /// Frames on Starship Mario before the galaxy is asked for (Mario has stood up from the ship's fly-by by then).
 const SHIP_SETTLE_FRAMES: u64 = 240;
@@ -144,7 +146,8 @@ pub fn trace_mario(frames: std::ops::RangeInclusive<u64>) {
 
 /// The data the hooks read and write in the game's memory, by the American version's address and where it is in this one.
 /// (`at` fails to compile for an address this version has no counterpart of.)
-const PEEKED: [(&str, u32, u32); 15] = [
+#[inline]
+fn peeked() -> [(&'static str, u32, u32); 15] { [
     ("the game system (an object pointer)", 0x807d_0da4, at(0x807d_0da4)),
     ("the video library's remote-idle mark", 0x807d_6824, at(0x807d_6824)),
     ("KPAD, channel 0's block", 0x8075_0a00, at(0x8075_0a00)),
@@ -160,7 +163,7 @@ const PEEKED: [(&str, u32, u32); 15] = [
     ("the boot scene's wait-for-system nerve", 0x807d_5350, at(0x807d_5350)),
     ("the scenario select's wait nerve", 0x807d_57b4, at(0x807d_57b4)),
     ("the layout pane vtable (null pane)", 0x8070_c3a0, at(0x8070_c3a0)),
-];
+] }
 
 /// `--peek`: print what the memory the hooks use holds, as it is when the frame is shown.
 pub fn peek(frame: u64) {
@@ -214,7 +217,7 @@ pub fn hle_frame_loop(c: &mut Cpu) {
     }
     if let Some(&frame) = state.peeks.iter().find(|&&frame| shown >= frame) {
         state.peeks.retain(|&f| f != frame);
-        for (what, american, here) in PEEKED {
+        for (what, american, here) in peeked() {
             let words: Vec<String> = (0..8).map(|k| if sb4_runtime::Mem::is_ram(here + 4 * k, 4) { format!("{:08x}", c.mem.r32(here + 4 * k)) } else { "--------".into() }).collect();
             eprintln!("[peek] frame {shown}: {american:08x} is at {here:08x} here ({what}): {}", words.join(" "));
         }
@@ -312,11 +315,11 @@ fn request_step(c: &mut Cpu, state: &mut State) {
             state.since_request += 1;
             let scene = c.mem.r32(controller + SELECT_SCENE);
             let layout = if scene != 0 { c.mem.r32(scene + SELECT_LAYOUT) } else { 0 };
-            if layout != 0 && call(c, fn_8047a430, layout, NERVE_WAIT_SELECT) != 0 {
+            if layout != 0 && call(c, fn_8047a430, layout, nerve_wait_select()) != 0 {
                 // What the click's handler (`ScenarioSelectLayout::trySelect` and its caller) does.
                 c.mem.w32(layout + LAYOUT_CHOSEN_SCENARIO, scenario);
                 c.mem.w8(layout + LAYOUT_CHOSEN, 1);
-                call(c, fn_8047a420, layout, NERVE_DECIDE);
+                call(c, fn_8047a420, layout, nerve_decide());
                 eprintln!("[warp] scenario {scenario} chosen {} frames after", state.since_request);
                 state.step = Step::Done;
             }

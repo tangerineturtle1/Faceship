@@ -71,13 +71,11 @@ The game has been run through most galaxies on an M5 Pro. The 1.1.5 setup app pa
 
 ### Android
 
-The Android app requires a 64-bit ARM device running Android 13 or newer and Vulkan 1.3 for gameplay. Prepare your game bundle on a computer. The updated app still needs testing on a physical Android device.
+The Android app requires 64-bit ARM, Android 13 or newer and Vulkan 1.3 for gameplay.
 
-<table>
-<tr><td width="70" align="center"><img src="art/n1.webp" width="44" alt="1"></td><td>Install <a href="https://github.com/tangerineturtle1/Faceship/releases/download/v1.1.5/FaceShip-v1.1.5-android-arm64.apk">FaceShip-v1.1.5-android-arm64.apk</a> on the device.</td></tr>
-<tr><td width="70" align="center"><img src="art/n2.webp" width="44" alt="2"></td><td>On the computer, run the setup program from a terminal with the word <code>android</code>. This needs Android&#39;s NDK. The commands are in <a href="android/README.md">android/README.md</a>.</td></tr>
-<tr><td width="70" align="center"><img src="art/n3.webp" width="44" alt="3"></td><td>Move the zip it makes to the device and load it under Game Files &gt; Import Game Bundle.</td></tr>
-</table>
+**On-device builder preview** (this branch). Install the builder APK and choose **Build from Disc Image**. Pick your own supported disc image. The app compiles the program and prepares HD controller prompts on the phone. Choose **Play** when it finishes. See [phone setup and testing](android/README.md#build-on-the-phone). Physical-device verification is pending.
+
+**Published 1.1.5**. The [original Android APK](https://github.com/tangerineturtle1/Faceship/releases/download/v1.1.5/FaceShip-v1.1.5-android-arm64.apk) needs a [game bundle built on your computer](android/README.md#the-zip-from-your-game). Move that zip to the phone and choose **Game Files → Import Game Bundle**.
 
 [Build the shared APK on Linux, macOS or GitHub Actions](android/README.md#the-app) with `./android/build-apk.sh --test`. Keep the game bundle on your own devices.
 

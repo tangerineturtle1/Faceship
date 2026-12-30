@@ -18,6 +18,22 @@ class GameLibraryTest {
     private val player: File get() = File(temp.root, "player/libmain.so")
     private val bundled: File get() = File(temp.root, "bundled/libmain.so")
 
+    @Test
+    fun `a phone build takes precedence over an older import and can be replaced`() {
+        val engine = File(temp.root, GameLibrary.ENGINE).write(game)
+        val image = File(temp.root, GameLibrary.PHONE_IMAGE)
+        fun selected() = GameLibrary.select(player, bundled, engine, image)
+        assertEquals(GameLibraryStatus.Ready(engine, bundled = true), selected())
+        player.write(game)
+        assertEquals(GameLibraryStatus.Ready(player, bundled = false), selected())
+        image.write(byteArrayOf(1))
+        assertEquals(GameLibraryStatus.Ready(engine, bundled = true), selected())
+        engine.write(unstamped)
+        assertEquals(GameLibraryStatus.Unusable(UnusableReason.Mismatch), selected())
+        assertTrue(image.delete())
+        assertEquals(GameLibraryStatus.Ready(player, bundled = false), selected())
+    }
+
     private fun header(
         elfClass: Int = ELFCLASS64,
         data: Int = ELFDATA2LSB,

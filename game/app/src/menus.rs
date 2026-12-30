@@ -75,7 +75,8 @@ pub fn hle_system_pad_trigger_a(c: &mut Cpu) {
 /// Gameplay callers (Pull Stars, Jump Stands, Mario Launchers, Fluzzard, Star Ball, Tube Sliders,
 /// etc.) are intentionally excluded so pressing Space to jump/act stays in play mode.
 /// (The American version's addresses, as they are in this one: see `sb4_code::at`.)
-const UI_TRIGGER_A: [u32; 16] = [
+#[inline]
+fn ui_trigger_a() -> [u32; 16] { [
     // Talk / choice dialogs (SyTalkOk, SelectOK, SelectNext)
     at(0x8014_13d0),
     at(0x8014_6b30),
@@ -95,10 +96,10 @@ const UI_TRIGGER_A: [u32; 16] = [
     at(0x804f_6784),
     at(0x804f_b67c),
     at(0x804f_d49c),
-];
+] }
 
 fn is_ui_trigger_a(lr: u32) -> bool {
-    UI_TRIGGER_A.contains(&lr)
+    ui_trigger_a().contains(&lr)
 }
 
 /// "Was A pressed on remote `chan`" (`(chan) -> bool`): counts as a menu only on channel 0 from
@@ -113,16 +114,17 @@ pub fn hle_core_pad_trigger_a(c: &mut Cpu) {
 
 /// Return addresses for menu and world map "back" callers of `core_pad_trigger_b` (`8002a430`).
 /// Gameplay callers (Pull Stars, Mario Launchers, Yoshi) are intentionally excluded.
-const UI_TRIGGER_B: [u32; 3] = [
+#[inline]
+fn ui_trigger_b() -> [u32; 3] { [
     // Menu cancel (SE_SY_GALAXY_DECIDE_CANCEL)
     at(0x8045_eb98),
     at(0x8046_fba8),
     // World map back / cancel
     at(0x804f_b68c),
-];
+] }
 
 fn is_ui_trigger_b(lr: u32) -> bool {
-    UI_TRIGGER_B.contains(&lr)
+    ui_trigger_b().contains(&lr)
 }
 
 /// "Was B pressed on remote `chan`" (`(chan) -> bool`): counts as a menu's "back" only on
@@ -136,12 +138,13 @@ pub fn hle_core_pad_trigger_b(c: &mut Cpu) {
 }
 
 /// Where the title screen's "press A and B" asks whether B is held returns to.
-const TITLE_ASKS_B: u32 = at(0x804a_5210);
+#[inline]
+fn title_asks_b() -> u32 { at(0x804a_5210) }
 
 /// "Is B held on remote `chan`" (`(chan) -> bool`): from the title screen, its "press A and B".
 #[unsafe(no_mangle)]
 pub fn hle_core_pad_button_b(c: &mut Cpu) {
-    if c.lr == TITLE_ASKS_B {
+    if c.lr == title_asks_b() {
         ASKED.store(true, Ordering::Relaxed);
     }
     orig_fn_8002a050(c);

@@ -139,7 +139,7 @@ def sdl_notices(notices, android, apache):
 
 
 def shipped_crates(front):
-    """Crates linked into libfaceship_front.so: normal dependencies for Android, no proc-macros."""
+    """Crates linked into this library: normal dependencies for Android, no proc-macros."""
     meta = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", ANDROID_TARGET],
@@ -274,7 +274,11 @@ def main():
 
     apache = read(os.path.join(args.texts, "apache-2.0.txt"))
     missing = []
-    for crate in shipped_crates(os.path.join(android, "front")):
+    runtime = {}
+    for target in ("front", "engine"):
+        for crate in shipped_crates(os.path.join(android, target)):
+            runtime[crate["name"], crate["version"]] = crate
+    for crate in runtime.values():
         text = crate_text(crate)
         # A crate published without a license file gets one written by hand in license-texts.
         stand_in = os.path.join(args.texts, f"rust-{crate['name']}.txt")

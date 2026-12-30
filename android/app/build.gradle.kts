@@ -16,6 +16,8 @@ val keystoreProps = Properties().apply {
 // -Pfaceship.shared=true marks a build that leaves this machine, which must hold nothing from the
 // game: it leaves out the game's icon, refuses the game library and never has the development extras.
 val shared = providers.gradleProperty("faceship.shared").orNull.toBoolean()
+// Opt-in builds for testing alongside the official installation, with separate data.
+val preview = shared && providers.gradleProperty("faceship.preview").orNull.toBoolean()
 
 // -Pfaceship.dev=true: the home screen passes adb's extras (args, driver, autostart) on to the game.
 // Any app on the device can start the home screen, and with them could have the game load a library
@@ -36,6 +38,11 @@ android {
 
     defaultConfig {
         applicationId = "io.github.tangerineturtle1.faceship"
+        if (preview) {
+            applicationIdSuffix = ".builder"
+            versionNameSuffix = "-builder"
+        }
+        manifestPlaceholders["appLabel"] = if (preview) "FaceShip Builder" else "@string/app_name"
         minSdk = 33
         targetSdk = 36
         versionCode = major * 10000 + minor * 100 + patch
@@ -79,7 +86,8 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Debug-signed without a keystore, for local builds.
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = if (preview) signingConfigs.getByName("debug")
+                else signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

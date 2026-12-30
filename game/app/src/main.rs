@@ -24,9 +24,23 @@ mod warp;
 mod widescreen;
 
 use sb4_audio::oneshot::{OneShot, OneShots};
+#[cfg(not(faceship_phone))]
 use sb4_dol::Dol;
 use sb4_hw::{GuestOs, Paths, boot};
-use sb4_runtime::{Mem, install_functions};
+use sb4_runtime::Mem;
+#[cfg(not(faceship_phone))]
+use sb4_runtime::install_functions;
+#[cfg(faceship_phone)]
+extern crate sb4_interp as sb4_code;
+#[cfg(faceship_phone)]
+mod phone {
+    include!(concat!(env!("OUT_DIR"), "/phone.rs"));
+}
+
+#[cfg(not(faceship_phone))]
+fn game_id() -> &'static str { sb4_code::GAME_ID }
+#[cfg(faceship_phone)]
+use sb4_interp::mobile::game_id;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -37,7 +51,8 @@ use std::time::{Duration, Instant};
 const MAIN_THREAD_STACK: usize = 256 << 20;
 
 /// Guest OS routines the runtime calls into.
-const GUEST_OS: GuestOs = GuestOs { dispatch_interrupt: sb4_code::at(0x805b_9ea0), decrementer_callback: sb4_code::at(0x805b_4670) };
+#[inline]
+fn guest_os() -> GuestOs { GuestOs { dispatch_interrupt: sb4_code::at(0x805b_9ea0), decrementer_callback: sb4_code::at(0x805b_4670) } }
 
 struct Options {
     /// `--disc`: the folder holding the game's `sys` and `files` (found when not given).
@@ -997,7 +1012,7 @@ fn load_texture_pack(graphics: &sb4_settings::GraphicsSettings) {
     };
     let read = move || {
         let pack = folder.map(|folder| {
-            let pack = sb4_hd::community::Pack::scan_for(&folder, Some(sb4_code::GAME_ID));
+            let pack = sb4_hd::community::Pack::scan_for(&folder, Some(game_id()));
             eprintln!("Texture pack: {} textures in {} (read while the game runs)", pack.len(), folder.display());
             sb4_render::texture_pack_counted(&folder, pack.len());
             pack
@@ -1337,13 +1352,14 @@ fn version() -> String {
     };
     // Which game it is built from: the guest state's addresses are that version's own, and each
     // version has its own places for things.
-    match sb4_settings::Region::from_game_id(sb4_code::GAME_ID) {
-        Some(region) => format!("{program}, game {} ({})", sb4_code::GAME_ID, region.name()),
-        None => format!("{program}, game {}", sb4_code::GAME_ID),
+    match sb4_settings::Region::from_game_id(game_id()) {
+        Some(region) => format!("{program}, game {} ({})", game_id(), region.name()),
+        None => format!("{program}, game {}", game_id()),
     }
 }
 
 /// Says in the program's file which version of the game it holds, for the launcher to read.
+#[cfg(not(faceship_phone))]
 static BUILT_FOR: [u8; sb4_settings::built::MARK_LEN] = sb4_settings::built::mark(sb4_code::GAME_ID);
 
 /// Ends the program over an error: its message, and a crash report of it.
@@ -1537,7 +1553,7 @@ impl Start {
     }
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     // The system's language, for the settings' Automatic, before the game's is chosen.
     sb4_look::read_system_language();
     // AMD Anti-Lag on Linux: Mesa before 26.3 has it as a Vulkan layer of its own, which is off
@@ -1589,6 +1605,10 @@ fn main() -> ExitCode {
         sb4_input::steam::keep_note_in(folder, true);
     }
     sb4_hw::diag::milestone("settings read");
+    // Select the region before crash reports or texture packs ask for a game ID.
+    #[cfg(faceship_phone)]
+    let phone_program = find_disc(options.disc.as_deref(), &settings.game)
+        .and_then(|root| sb4_interp::mobile::prepare(&root).map(|dol| (root, dol)));
     sb4_hw::crash::install(
         sb4_hw::crash::Config {
             dir: settings_file.with_file_name("crashes"),
@@ -1647,24 +1667,34 @@ fn main() -> ExitCode {
         });
     }
 
+    #[cfg(faceship_phone)]
+    let (disc, dol) = match phone_program {
+        Ok(pair) => pair,
+        Err(e) => return fail(format!("Could not build the game on this device. {e}")),
+    };
+    #[cfg(not(faceship_phone))]
     let disc = match find_disc(options.disc.as_deref(), &settings.game) {
         Ok(dir) => dir,
         Err(e) => return fail(e),
     };
     let nand = find_nand(options.nand.clone());
     eprintln!("game files from {}, saves in {}", disc.display(), nand.display());
-    let dol_path = disc.join("sys").join("main.dol");
-    let dol = match std::fs::read(&dol_path).map_err(|e| e.to_string()).and_then(|b| Dol::parse(b).map_err(|e| e.to_string())) {
-        Ok(d) => d,
-        Err(e) => return fail(format!("{}: {e}", dol_path.display())),
+    #[cfg(not(faceship_phone))]
+    let dol = {
+        let dol_path = disc.join("sys").join("main.dol");
+        let dol = match std::fs::read(&dol_path).map_err(|e| e.to_string()).and_then(|b| Dol::parse(b).map_err(|e| e.to_string())) {
+            Ok(d) => d,
+            Err(e) => return fail(format!("{}: {e}", dol_path.display())),
+        };
+        if dol.entry != sb4_code::ENTRY_POINT {
+            return fail(format!(
+                "this executable's entry point {:#010x} does not match the recompiled code ({:#010x}); run `sb4 recompile` again",
+                dol.entry,
+                sb4_code::ENTRY_POINT
+            ));
+        }
+        dol
     };
-    if dol.entry != sb4_code::ENTRY_POINT {
-        return fail(format!(
-            "this executable's entry point {:#010x} does not match the recompiled code ({:#010x}); run `sb4 recompile` again",
-            dol.entry,
-            sb4_code::ENTRY_POINT
-        ));
-    }
     // The mods turned on, before the disc's file table is read: `--mod`, else the settings'
     // (none with `--no-mods`).
     let mods = if options.no_mods {
@@ -1705,15 +1735,16 @@ fn main() -> ExitCode {
 
     // (Every version's program starts at the same address, so that does not tell them apart.)
     let id = String::from_utf8_lossy(boot_bin.get(..6).unwrap_or_default()).into_owned();
+    #[cfg(not(faceship_phone))]
     std::hint::black_box(&BUILT_FOR); // (Or the linker would leave out what nothing reads.)
-    let Some(region) = sb4_settings::Region::from_game_id(sb4_code::GAME_ID) else {
-        return fail(format!("the recompiled code is of {}, a version of the game that is not known; run `sb4 recompile` again", sb4_code::GAME_ID));
+    let Some(region) = sb4_settings::Region::from_game_id(game_id()) else {
+        return fail(format!("the recompiled code is of {}, a version of the game that is not known; run `sb4 recompile` again", game_id()));
     };
-    if id != sb4_code::GAME_ID {
+    if id != game_id() {
         return fail(format!(
             "these game files are {} and this program was built from {} ({}): build FaceShip again from these files (`sb4 build <folder>`), or choose the others in the launcher",
             sb4_settings::Region::from_game_id(&id).map_or(id.clone(), |other| format!("{id} ({})", other.name())),
-            sb4_code::GAME_ID,
+            game_id(),
             region.name()
         ));
     }
@@ -1730,9 +1761,19 @@ fn main() -> ExitCode {
     // What the mods write into memory before the game starts, as Riivolution does then.
     let mod_memory = sb4_hw::mods::write_memory(mem, sb4_hw::mods::memory());
 
+    #[cfg(faceship_phone)]
+    let routes = {
+        let hooks = phone::hooks();
+        sb4_interp::mobile::install(mem, &hooks, mod_memory > 0);
+        hooks.len()
+    };
+    #[cfg(not(faceship_phone))]
+    let routes = sb4_code::FUNCTIONS.len();
+    #[cfg(not(faceship_phone))]
     install_functions(&sb4_code::FUNCTIONS);
     // Code the mods changed or added runs from memory (only when a mod wrote any: without one,
     // a call to code that was not recompiled ends the game as it always did).
+    #[cfg(not(faceship_phone))]
     if mod_memory > 0 {
         let text = dol.sections.iter().filter(|s| s.kind == sb4_dol::SectionKind::Text).map(|s| (s.address, dol.section_bytes(s).to_vec())).collect();
         let program = sb4_interp::Program { functions: &sb4_code::FUNCTIONS, code: &sb4_code::CODE, noreturn: &sb4_code::NORETURN, idle: &sb4_code::IDLE, text };
@@ -1763,12 +1804,12 @@ fn main() -> ExitCode {
             sb4_settings::Speakers::ProLogic => sb4_hw::Surround::ProLogic,
         },
     };
-    if let Err(e) = sb4_hw::install(mem, GUEST_OS, paths, on_attention) {
+    if let Err(e) = sb4_hw::install(mem, guest_os(), paths, on_attention) {
         return fail(e.to_string());
     }
     eprintln!(
-        "{} functions, system software version {}, entering guest code at {:#010x}",
-        sb4_code::FUNCTIONS.len(),
+        "{} native functions, system software version {}, entering guest code at {:#010x}",
+        routes,
         image.ios_version,
         dol.entry
     );
@@ -2043,7 +2084,7 @@ mod tests {
     #[test]
     fn a_crash_report_names_the_game_it_was_built_from() {
         let text = version();
-        assert!(text.starts_with(env!("CARGO_PKG_VERSION")) && text.contains(sb4_code::GAME_ID), "{text}");
+        assert!(text.starts_with(env!("CARGO_PKG_VERSION")) && text.contains(game_id()), "{text}");
     }
 
     #[test]

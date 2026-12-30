@@ -46,10 +46,17 @@ expect_failure sh "$build" --unknown
 touch "source tree/app/src/main/jniLibs/arm64-v8a/libmain.so"
 expect_failure sh "$build" --check
 grep -Fq 'Private game library' "$WORK/unexpected"
-for lib in SDL3 faceship_front sb4_adrenotools hook_impl main_hook file_redirect_hook gsl_alloc_hook; do
+for lib in SDL3 faceship_front faceship_engine sb4_adrenotools hook_impl main_hook file_redirect_hook gsl_alloc_hook; do
   echo "lib/arm64-v8a/lib$lib.so"
 done > good
 sh "$check" good >/dev/null
+grep -v faceship_engine good > incomplete
+expect_failure sh "$check" incomplete
+for entry in assets/extracted/sys/main.dol assets/sys/faceship.fbc; do
+    cp good leaked
+    echo "$entry" >> leaked
+    expect_failure sh "$check" leaked
+done
 grep -v faceship_front good > incomplete
 expect_failure sh "$check" incomplete
 cp good private

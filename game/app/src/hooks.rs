@@ -23,9 +23,12 @@ pub static VOLUMES: ClassVolumes = ClassVolumes::new();
 /// These are the game's three kinds of sound, and the three sections of its sound table: a
 /// sound's number has its section in the top byte (0 the effects, `SE_`; 1 the sequences,
 /// `BGM_` and `MBGM_`; 2 the streams, `STM_`).
-const MIX_OF_EFFECT: [u32; 2] = [at(0x8059_36d4), at(0x8059_3800)];
-const MIX_OF_SEQUENCE: u32 = at(0x8059_5678);
-const MIX_OF_STREAM: u32 = at(0x8059_72fc);
+#[inline]
+fn mix_of_effect() -> [u32; 2] { [at(0x8059_36d4), at(0x8059_3800)] }
+#[inline]
+fn mix_of_sequence() -> u32 { at(0x8059_5678) }
+#[inline]
+fn mix_of_stream() -> u32 { at(0x8059_72fc) }
 
 /// The sound effects that are music: the game plays the tune of its title screen and file
 /// select, and two short jingles, as system sound effects. By its own names for them, the
@@ -47,8 +50,8 @@ const NUMBER_BEFORE_PARAMETERS: u32 = 0x24;
 /// effect is an effect.
 fn sound_class(caller: u32, number: impl FnOnce() -> u32) -> Option<Class> {
     match caller {
-        MIX_OF_SEQUENCE | MIX_OF_STREAM => Some(Class::Music),
-        caller if MIX_OF_EFFECT.contains(&caller) => Some(if MUSIC_AMONG_EFFECTS.contains(&number()) { Class::Music } else { Class::Effects }),
+        v if v == mix_of_sequence() || v == mix_of_stream() => Some(Class::Music),
+        caller if mix_of_effect().contains(&caller) => Some(if MUSIC_AMONG_EFFECTS.contains(&number()) { Class::Music } else { Class::Effects }),
         _ => None,
     }
 }
@@ -139,11 +142,11 @@ mod tests {
     #[test]
     fn sequences_and_streams_are_music_and_sound_effects_are_effects() {
         // Starship Mario's tune as a sequence and as a stream; a jingle from the sequences.
-        assert_eq!(sound_class(MIX_OF_SEQUENCE, || 0x0100_0073), Some(Class::Music));
-        assert_eq!(sound_class(MIX_OF_SEQUENCE, || 0x0100_007e), Some(Class::Music));
-        assert_eq!(sound_class(MIX_OF_STREAM, || 0x0200_0055), Some(Class::Music));
+        assert_eq!(sound_class(mix_of_sequence(), || 0x0100_0073), Some(Class::Music));
+        assert_eq!(sound_class(mix_of_sequence(), || 0x0100_007e), Some(Class::Music));
+        assert_eq!(sound_class(mix_of_stream(), || 0x0200_0055), Some(Class::Music));
         // A coin, Mario's voice, a seagull, Starship Mario's engine: at either call of the mix.
-        for caller in MIX_OF_EFFECT {
+        for caller in mix_of_effect() {
             for number in [0x0000_0000, 0x0000_0020, 0x0001_0000, 0x0005_003f, 0x0005_04b1] {
                 assert_eq!(sound_class(caller, || number), Some(Class::Effects), "{number:#010x}");
             }
@@ -152,7 +155,7 @@ mod tests {
 
     #[test]
     fn the_title_tune_and_the_jingles_played_as_effects_are_music() {
-        for caller in MIX_OF_EFFECT {
+        for caller in mix_of_effect() {
             for number in MUSIC_AMONG_EFFECTS {
                 assert_eq!(sound_class(caller, || number), Some(Class::Music), "{number:#010x}");
             }
@@ -160,7 +163,7 @@ mod tests {
             assert_eq!(sound_class(caller, || 0x0005_0117), Some(Class::Effects));
         }
         // A sequence or a stream is music whatever its number.
-        assert_eq!(sound_class(MIX_OF_STREAM, || 0x0000_0000), Some(Class::Music));
+        assert_eq!(sound_class(mix_of_stream(), || 0x0000_0000), Some(Class::Music));
     }
 
     #[test]

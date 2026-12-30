@@ -24,7 +24,7 @@ if [ ! -s "$WORK/resources.txt" ]; then
 fi
 
 FOUND=0
-if grep -E '^lib/[^/]+/libmain\.so$' "$WORK/files.txt"; then
+if grep -Ei '^lib/[^/]+/libmain\.so$|\.fbc$|(^|/)sys/main\.dol$' "$WORK/files.txt"; then
   FOUND=1
 fi
 if grep -E '^mipmap/ic_launcher|/ship_hero$' "$WORK/resources.txt"; then
@@ -34,7 +34,7 @@ if [ "$FOUND" -ne 0 ]; then
   echo "The APK holds files made from the game (listed above)" >&2
   exit 1
 fi
-for lib in SDL3 faceship_front sb4_adrenotools hook_impl main_hook file_redirect_hook gsl_alloc_hook; do
+for lib in SDL3 faceship_front faceship_engine sb4_adrenotools hook_impl main_hook file_redirect_hook gsl_alloc_hook; do
   if ! grep -Fxq "lib/arm64-v8a/lib$lib.so" "$WORK/files.txt"; then
     echo "Missing arm64-v8a/lib$lib.so in $APK" >&2
     exit 1

@@ -1,0 +1,49 @@
+# Generic runtime, built without any generated game crates.
+[workspace]
+
+[profile.release]
+opt-level = 3
+strip = "debuginfo"
+
+[package]
+name = "faceship-engine"
+version = "1.1.5"
+edition = "2024"
+
+[lib]
+name = "faceship_engine"
+path = "../../game/app/src/main.rs"
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[dependencies]
+sb4-runtime = { path = "../../crates/runtime" }
+sb4-dol = { path = "../../crates/dol" }
+sb4-hw = { path = "../../crates/hw" }
+sb4-interp = { path = "../../crates/interp", features = ["phone"] }
+sb4-hd = { path = "../../crates/hd" }
+sb4-formats = { path = "../../crates/formats" }
+sb4-render = { path = "../../crates/render" }
+sb4-input = { path = "../../crates/input" }
+sb4-look = { path = "../../crates/look" }
+sb4-settings = { path = "../../crates/settings" }
+sb4-audio = { path = "../../crates/audio" }
+sb4-presence = { path = "../../crates/presence" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+# SDL's signals in a headless run.
+sb4-sdl = { path = "../../crates/sdl" }
+
+# Run the same backend on a desktop to test without a phone.
+[[bin]]
+name = "phone-test"
+path = "desktop.rs"
+test = false
+required-features = ["desktop-test"]
+
+[features]
+desktop-test = []

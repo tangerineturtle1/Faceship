@@ -7,3 +7,9 @@ license.workspace = true
 [dependencies]
 sb4-ppc = { path = "../ppc" }
 sb4-runtime = { path = "../runtime" }
+sb4-dol = { path = "../dol", optional = true }
+sb4-recomp = { path = "../recomp", optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[features]
+phone = ["dep:sb4-dol", "dep:sb4-recomp", "dep:sha2"]

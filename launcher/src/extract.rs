@@ -238,6 +238,20 @@ pub fn run(
                 Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "stopped").into())
             }
         })?;
+        // Complete both builds before replacing a working installation. An HD
+        // pack is optional. Controller prompts are part of every phone build.
+        #[cfg(target_os = "android")]
+        std::thread::scope(|scope| -> std::io::Result<()> {
+            let prompts = scope.spawn(|| sb4_look::prompts::prepare(&making, &making, false));
+            sb4_interp::mobile::build(&making).map_err(std::io::Error::other)?;
+            if let Err(e) = prompts.join().map_err(|_| std::io::Error::other("HD prompt build stopped"))? {
+                eprintln!("[builder] HD prompt cache unavailable, drawing on demand: {e}");
+            }
+            if !progress(summary.files, summary.files) {
+                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "stopped"));
+            }
+            Ok(())
+        })?;
         put_in_place(&making, dest, *replace)?;
         Ok::<_, sb4_disc::Error>(summary)
     })();

@@ -3032,6 +3032,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb4-dol"
+version = "1.1.5"
+
+[[package]]
 name = "sb4-formats"
 version = "1.1.5"
 dependencies = [
@@ -3058,6 +3062,17 @@ dependencies = [
  "sb4-sdl",
  "sb4-settings",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sb4-interp"
+version = "1.1.5"
+dependencies = [
+ "sb4-dol",
+ "sb4-ppc",
+ "sb4-recomp",
+ "sb4-runtime",
+ "sha2",
 ]
 
 [[package]]
@@ -3095,6 +3110,7 @@ dependencies = [
  "sb4-formats",
  "sb4-hd",
  "sb4-input",
+ "sb4-interp",
  "sb4-kits",
  "sb4-look",
  "sb4-sdl",
@@ -3133,8 +3149,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb4-ppc"
+version = "1.1.5"
+
+[[package]]
 name = "sb4-presence"
 version = "1.1.5"
+
+[[package]]
+name = "sb4-recomp"
+version = "1.1.5"
+dependencies = [
+ "sb4-dol",
+ "sb4-ppc",
+]
+
+[[package]]
+name = "sb4-runtime"
+version = "1.1.5"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "sb4-sdl"

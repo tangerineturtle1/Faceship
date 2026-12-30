@@ -37,18 +37,23 @@ there, or takes them away.
 Gameplay needs Vulkan 1.3. The OpenGL ES requirement in the app manifest does not enable an OpenGL game renderer.
 The single-source blend fallback is intended for devices without dual-source blending,
 including some Mali devices. Startup and transparency still need testing on hardware.
-The APK cannot compile a disc on the phone. A desktop-built bundle is still required.
+The published 1.1.5 APK requires a desktop-built bundle. The on-device builder is in the development branch.
 
-## What you need to play
+## Build on the phone
 
-Two things go on the device:
+Use the **FaceShip Builder** preview or a shared APK built from this branch on a 64-bit ARM phone running Android 13 or newer with Vulkan 1.3. The test version has a separate app ID and keeps its own data. Keep your original installation and saves.
 
-- the app, [`FaceShip-v1.1.5-android-arm64.apk`](https://github.com/tangerineturtle1/Faceship/releases/download/v1.1.5/FaceShip-v1.1.5-android-arm64.apk). It contains no game files.
-  Open it on the device; Android asks once whether your browser or file manager may install apps.
-- one zip made from your own copy of the game, on a computer: the game's program, its files and, if
-  you like, the HD texture pack.
+1. Choose **Build from Disc Image** on first launch or under **Game Files**.
+2. Select your own supported ISO, WBFS, WIA or RVZ. Follow the existing import prompts. Allow room for the extracted game, the compiled program, controller prompts and any previous installation during replacement.
+3. Keep the app open until the build finishes. Choose **Play**. Rebuild with the same menu to replace the installed game. Saves live separately.
 
-The private bundle made by `sb4 android` includes HD controller prompts even with the full HD texture pack off. The shared APK contains no prompt cache or game files.
+The APK provides an ARM64 runtime and compiler. The compiler translates the complete executable text of the player's game to portable instructions on the phone. It checks the program and region against the four supported disc revisions. It prepares HD controller prompts even with the optional full pack off. The resulting program stays in the app's extracted game folder, under `sys/faceship.fbc`. A computer, Rust SDK and cloud build service are unnecessary for this path.
+
+On launch the runtime validates the instructions against the disc program before using them. It can rebuild missing or stale instructions in memory. This path uses portable bytecode and native host hooks. It does not produce a standalone APK or native Rust game library. Performance on physical phones is still unverified.
+
+### Desktop bundle option
+
+For the published [1.1.5 APK](https://github.com/tangerineturtle1/Faceship/releases/download/v1.1.5/FaceShip-v1.1.5-android-arm64.apk), use the computer-built zip below. The builder can also import these native bundles. A new phone build takes precedence over an earlier import, and a fresh bundle can replace it. Keep all builds from your disc private.
 
 The app does not update itself: install a newer one over it, and your saves, settings and mods stay.
 Uninstalling it deletes them, since they are in the app's own folder. Its ID is `io.github.tangerineturtle1.faceship`;
@@ -107,9 +112,6 @@ adb push faceship-game-SB4E01-c2.zip /sdcard/Android/data/io.github.tangerinetur
 
 It is your copy of the game: keep it on your own devices.
 
-The app can also extract a disc image on the device itself (ISO, WBFS, WIA, RVZ). That gives it
-the game's files only: the game's program still comes from the zip.
-
 Until there are game files the app has nothing to draw its screens from: it asks in Android's own
 windows for one of the two.
 
@@ -142,8 +144,7 @@ open **Actions → ci → Run workflow**, choose the branch containing these cha
 `android-shared-macos` (Mac) from the completed run and extract the APK. GitHub runs the build.
 Keep your game files and signing credentials off the runner.
 
-**Installation and signing.** The shared app still needs [your private bundle](#the-zip-from-your-game)
-for gameplay. This build always uses `-Pfaceship.shared=true`. It excludes the game's icon, disables
+**Installation and signing.** A shared build offers the phone compiler and the [native bundle option](#the-zip-from-your-game). This build uses `-Pfaceship.shared=true`. It excludes the game's icon, disables
 development extras and stops if your checkout contains `libmain.so`. Use a separate clean checkout
 to keep a private build intact. For local signing, see `keystore.properties.example`.
 
@@ -179,3 +180,27 @@ the game then draws with the device's own, and Graphics Driver chooses yours aga
 
 `../tools/sb4/src/android.rs` is `sb4 android`. How it all works is in
 [PLAN.md](../PLAN.md#android).
+
+### Testing a preview alongside an installed release
+
+After building the shared APK, run this in `android/` to package a separate test-signed app. Copy the regular APK elsewhere first if you need both files.
+
+```sh
+./gradlew -Pfaceship.shared=true -Pfaceship.preview=true :app:assembleRelease :app:test
+sh scripts/check-shared-apk.sh app/build/outputs/apk/release/app-release.apk
+```
+
+The preview uses `io.github.tangerineturtle1.faceship.builder`. An official release must use the original application ID, the release signing configuration and an appropriate version code. Never upload a private bundle, extracted game, generated game crate, save or local signing configuration to CI.
+
+### Checking portable execution from a desktop
+
+From the checkout root, use a disposable copy of your own extracted game. The compiler refuses to overwrite an existing program.
+
+```sh
+cargo test -p sb4-interp --features phone --locked
+cargo build --manifest-path android/engine/Cargo.toml --features desktop-test --bin phone-test --release --locked
+android/engine/target/release/phone-test --build-phone /path/to/staging-copy
+android/engine/target/release/phone-test --disc /path/to/staging-copy --settings /path/to/test/settings.toml --nand /path/to/test/nand --no-mods --headless --mute --timeout 35
+```
+
+Use an isolated settings file and save folder. Look for a verified instruction count and completed frames. A timed stop intentionally prints a diagnostic and exits with status 2. This verifies the portable execution path. Phone testing should additionally cover the file picker, cancellation, low storage, relaunch, controller prompts, touch controls and Vulkan presentation.
