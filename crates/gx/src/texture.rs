@@ -171,29 +171,29 @@ fn decode_level_with(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u
             }
             // 8×4 texels, a byte each.
             format::I8 | format::C8 | format::IA4 if whole => {
-                for (row, bytes) in blk.chunks_exact(8).enumerate() {
+                for (row, bytes) in blk.as_chunks::<8>().0.iter().enumerate() {
                     let range = row_of(row, x0, 8);
                     let output = &mut dst[range];
                     // Select the format once per row. A complete C8 table needs
                     // neither a bounds check nor a fallback for each pixel.
                     match (fmt, &table8) {
                         (format::C8, Some(colors)) => {
-                            for (texel, &v) in output.chunks_exact_mut(4).zip(bytes) {
+                            for (texel, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(bytes) {
                                 texel.copy_from_slice(&colors[v as usize]);
                             }
                         }
                         (format::C8, None) => {
-                            for (texel, &v) in output.chunks_exact_mut(4).zip(bytes) {
+                            for (texel, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(bytes) {
                                 texel.copy_from_slice(&pal(v as usize));
                             }
                         }
                         (format::I8, _) => {
-                            for (texel, &v) in output.chunks_exact_mut(4).zip(bytes) {
+                            for (texel, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(bytes) {
                                 texel.fill(v);
                             }
                         }
                         _ => {
-                            for (texel, &v) in output.chunks_exact_mut(4).zip(bytes) {
+                            for (texel, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(bytes) {
                                 let (a, l) = ((v >> 4) * 0x11, (v & 0xF) * 0x11);
                                 texel.copy_from_slice(&[l, l, l, a]);
                             }
@@ -383,8 +383,8 @@ impl PaintedMips {
             // 2^21 bytes before we widen to u64, even for large HD copies.
             for batch in data.chunks(4 << 24) {
                 let mut subtotal = [0u32; 32];
-                let mut groups = batch.chunks_exact(32);
-                for group in &mut groups {
+                let (groups, tail) = batch.as_chunks::<32>();
+                for group in groups {
                     for i in 0..32 {
                         subtotal[i] += u32::from(group[i]);
                     }
@@ -392,7 +392,7 @@ impl PaintedMips {
                 for (i, v) in subtotal.into_iter().enumerate() {
                     sums[i % 4] += u64::from(v);
                 }
-                for (i, &v) in groups.remainder().iter().enumerate() {
+                for (i, &v) in tail.iter().enumerate() {
                     sums[i % 4] += u64::from(v);
                 }
             }
@@ -1040,7 +1040,7 @@ mod tests {
             let mut data = [255, 128, 4, 67u8].repeat(width + width / 2);
             let check = |data: &[u8]| PaintedMips::of(data, width as u32, 1, 2);
             assert_eq!(check(&data), PaintedMips::default());
-            for p in data[width * 4..].chunks_exact_mut(4) {
+            for p in data[width * 4..].as_chunks_mut::<4>().0 {
                 p[3] = 255;
             }
             assert_eq!(check(&data), PaintedMips { color: false, alpha: true });
