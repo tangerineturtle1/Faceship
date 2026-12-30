@@ -113,25 +113,46 @@ windows for one of the two.
 
 ### The app
 
-For macOS and Linux (or Git Bash on Windows). It needs Rust with its Android libraries (`rustup target
-add aarch64-linux-android`), the Android SDK and NDK, with `ANDROID_HOME` set to the SDK's folder, a JDK
-(17 or newer), CMake and [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk).
+**Build the shared APK on Linux or macOS** from the root of a clean checkout.
 
 ```sh
-android/fetch-sdl.sh              # SDL 3 for Android, checked against its SHA-256
-android/build-front.sh            # the launcher, as the app's home screen (builds libarchive first)
-android/build-adrenotools.sh      # loads a Vulkan driver of your choice
-cd android && ./gradlew assembleRelease -Pfaceship.shared=true
+./android/build-apk.sh --test
 ```
 
-`-Pfaceship.shared=true` is for an app that leaves your computer: it stops if anything of the game
-is in the build. The app is signed with the key `keystore.properties` names (see
-`keystore.properties.example`), or with your computer's own test key: Android then takes neither for an
-update of the other, nor of the releases' app, which has to be uninstalled first. Without
-`-Pfaceship.shared=true`, `android/build-game.sh` first puts the game's library in the app, and
-`android/make-icon.sh` its icon, from your own files. `-Pfaceship.dev=true` makes a build that takes
-the game's options from adb, which `scripts/check-mods.sh` needs; it is not for everyday use, since
-any app on the device could pass it some.
+Install Git, curl, tar, unzip, CMake, Ninja or Make, JDK 17, Rust via rustup and the Android
+SDK with Platform 36, Build-Tools 36 and a recent side-by-side NDK (28 or newer).
+The script uses the Gradle wrapper and adds the Rust target for Android. Git Bash on Windows
+also needs [cargo-ndk](https://github.com/bbqsrc/cargo-ndk).
+
+The default SDK locations are `~/Android/Sdk` on Linux and `~/Library/Android/sdk` on macOS.
+Use `ANDROID_HOME` for another SDK location or `ANDROID_NDK_HOME` to choose a particular NDK.
+Set `JAVA_HOME` if your default Java is older. The build downloads its dependencies on first use.
+
+- `./android/build-apk.sh --check` checks the tools without downloading. Install the target first
+  with `rustup target add aarch64-linux-android` if needed.
+- `./android/build-apk.sh` builds and checks the APK. Add `--test` to run the Android unit tests too.
+- Find `app-release.apk` in `android/app/build/outputs/apk/release/`. The script prints its SHA-256,
+  checks for all seven native libraries and rejects the private game library and game artwork.
+
+**Build from a browser, including on a phone.** In a GitHub checkout where you can run workflows,
+open **Actions → ci → Run workflow**, choose the branch containing these changes, then select
+`ubuntu-24.04`, `macos-15` or `both`. Download `android-shared-for-signing` (Linux) or
+`android-shared-macos` (Mac) from the completed run and extract the APK. GitHub runs the build.
+Keep your game files and signing credentials off the runner.
+
+**Installation and signing.** The shared app still needs [your private bundle](#the-zip-from-your-game)
+for gameplay. This build always uses `-Pfaceship.shared=true`. It excludes the game's icon, disables
+development extras and stops if your checkout contains `libmain.so`. Use a separate clean checkout
+to keep a private build intact. For local signing, see `keystore.properties.example`.
+
+Without a local signing configuration the APK uses a test key. A test APK cannot update the
+official release. Use a spare device or emulator for testing. **Uninstalling the official app
+deletes its local saves, settings and mods.** For regular play, use the official download above.
+
+For a private build, `android/build-game.sh` and `android/make-icon.sh` use your own files.
+Run the individual native build scripts and Gradle without the shared flag. Keep that APK private.
+Use `-Pfaceship.dev=true` only when testing `scripts/check-mods.sh`, since other apps on the
+device could pass launch options to that build.
 
 ## Graphics drivers
 

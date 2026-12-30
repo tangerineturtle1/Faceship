@@ -79,6 +79,8 @@ The Android app requires a 64-bit ARM device running Android 13 or newer and Vul
 <tr><td width="70" align="center"><img src="art/n3.webp" width="44" alt="3"></td><td>Move the zip it makes to the device and load it under Game Files &gt; Import Game Bundle.</td></tr>
 </table>
 
+[Build the shared APK on Linux, macOS or GitHub Actions](android/README.md#the-app) with `./android/build-apk.sh --test`. Keep the game bundle on your own devices.
+
 The Android port was begun by Brian Jr as [FaceShip-Android](https://github.com/BrianJr03/FaceShip-Android).
 
 Copies installed with setup 1.1.2 or newer can update from the launcher (Home > Check for Updates). [docs/INSTALLING.md](docs/INSTALLING.md) has the long version of all this, along with switching game versions and installing through RecompLauncher.

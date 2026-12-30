@@ -11,13 +11,16 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || fail "usage: android/build-apk.sh [--check|--test]"
 [ ! -e app/src/main/jniLibs/arm64-v8a/libmain.so ] || fail "Private game library present. Use a clean checkout for the shared APK."
+if [ -n "${JAVA_HOME:-}" ]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
 for tool in git java javac cmake cargo rustup curl tar unzip; do
   command -v "$tool" >/dev/null || fail "install $tool first (see android/README.md)"
 done
+jdk=$(javac -version 2>&1 | awk '/^javac / {split($2, v, "."); print v[1]}')
+[ "${jdk:-0}" -ge 17 ] || fail "Set JAVA_HOME to a JDK 17 installation"
 . "$HERE/ndk.sh"
 [ -f "$ANDROID_HOME/platforms/android-36/android.jar" ] || fail "Install Android SDK Platform 36 in $ANDROID_HOME"
 version=$(newest_android_tool "$ANDROID_HOME/build-tools" aapt2) || version=
-[ -n "$version" ] || fail "Install Android SDK Build-Tools in $ANDROID_HOME"
+[ -n "$version" ] && [ "${version%%.*}" -ge 36 ] || fail "Install Android SDK Build-Tools 36 in $ANDROID_HOME"
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*) command -v cargo-ndk >/dev/null || fail "Install cargo-ndk for Git Bash" ;;
   *) [ -x "$NDK_BIN/aarch64-linux-android31-clang" ] || fail "No Android arm64 compiler in $NDK_BIN" ;;
