@@ -7626,7 +7626,13 @@ impl Renderer {
                 Command::Clear(clear) => {
                     self.resolved_since = [None; 2];
                     let Some(rect) = scaled_rect(clear.rect, self.efb_scale, self.efb_extent()) else { continue };
-                    let mut attachments = Vec::new();
+                    // At most one colour, every motion output and one depth attachment.
+                    let mut attachments = [vk::ClearAttachment::default(); 2 + WITH_MOTION - MOTION_SLOT];
+                    let mut used = 0;
+                    let mut push = |attachment| {
+                        attachments[used] = attachment;
+                        used += 1;
+                    };
                     let mut c = clear.color.map(|v| v as f32 / 255.0);
                     if self.color == Color::Hdr {
                         // The colour channels hold the signal divided down.
@@ -7635,7 +7641,7 @@ impl Renderer {
                         }
                     }
                     if clear.clear_color && clear.clear_alpha {
-                        attachments.push(vk::ClearAttachment {
+                        push(vk::ClearAttachment {
                             aspect_mask: vk::ImageAspectFlags::COLOR,
                             color_attachment: 0,
                             clear_value: vk::ClearValue { color: vk::ClearColorValue { float32: c } },
@@ -7646,12 +7652,11 @@ impl Renderer {
                         let pipeline = self.clear.pipeline(&self.builder, clear.clear_alpha, count)?;
                         let extent = self.efb_extent();
                         let viewport = vk::Viewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 };
-                        let bytes: Vec<u8> = c.iter().flat_map(|v| v.to_ne_bytes()).collect();
                         unsafe {
                             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                             d.cmd_set_viewport(cmd, 0, &[viewport]);
                             d.cmd_set_scissor(cmd, 0, &[rect]);
-                            d.cmd_push_constants(cmd, self.clear.layout, vk::ShaderStageFlags::FRAGMENT, 0, &bytes);
+                            d.cmd_push_constants(cmd, self.clear.layout, vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::bytes_of(&c));
                             d.cmd_draw(cmd, 3, 1, 0, 0);
                         }
                         bound = Bound::default();
@@ -7659,7 +7664,7 @@ impl Renderer {
                     if clear.clear_color && self.motion_on {
                         // A new picture: nothing has moved yet.
                         for n in MOTION_SLOT as u32..WITH_MOTION as u32 {
-                            attachments.push(vk::ClearAttachment {
+                            push(vk::ClearAttachment {
                                 aspect_mask: vk::ImageAspectFlags::COLOR,
                                 color_attachment: n,
                                 clear_value: vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } },
@@ -7667,15 +7672,15 @@ impl Renderer {
                         }
                     }
                     if let Some(depth) = clear.depth {
-                        attachments.push(vk::ClearAttachment {
+                        push(vk::ClearAttachment {
                             aspect_mask: vk::ImageAspectFlags::DEPTH,
                             color_attachment: 0,
                             clear_value: vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth, stencil: 0 } },
                         });
                     }
-                    if !attachments.is_empty() {
+                    if used != 0 {
                         let rects = [vk::ClearRect { rect, base_array_layer: 0, layer_count: 1 }];
-                        unsafe { d.cmd_clear_attachments(cmd, &attachments, &rects) };
+                        unsafe { d.cmd_clear_attachments(cmd, &attachments[..used], &rects) };
                     }
                     // What the interface covered there is gone with it.
                     if clear.clear_color && self.cover_dirty {

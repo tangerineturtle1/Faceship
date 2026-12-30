@@ -143,7 +143,7 @@ fn decode_level_with(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u
     // (C8) as many texels as the palette has entries, or looking each texel up is less work.
     let has_whole = !texelwise && w >= bw && h >= bh;
     let table4: [[u8; 4]; 16] = if fmt == format::C4 && has_whole { std::array::from_fn(pal) } else { [[0; 4]; 16] };
-    let table8: Vec<[u8; 4]> = if fmt == format::C8 && has_whole && w * h >= 256 { (0..256).map(pal).collect() } else { Vec::new() };
+    let table8: Option<[[u8; 4]; 256]> = (fmt == format::C8 && has_whole && w * h >= 256).then(|| std::array::from_fn(pal));
 
     for (n, blk) in src.chunks_exact(bytes).take(blocks_x * h.div_ceil(bh)).enumerate() {
         let (x0, y0) = ((n % blocks_x) * bw, (n / blocks_x) * bh);
@@ -173,16 +173,31 @@ fn decode_level_with(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u
             format::I8 | format::C8 | format::IA4 if whole => {
                 for (row, bytes) in blk.chunks_exact(8).enumerate() {
                     let range = row_of(row, x0, 8);
-                    for (texel, &v) in dst[range].chunks_exact_mut(4).zip(bytes) {
-                        let c = match fmt {
-                            format::I8 => [v; 4],
-                            format::C8 => table8.get(v as usize).copied().unwrap_or_else(|| pal(v as usize)),
-                            _ => {
-                                let (a, l) = ((v >> 4) * 0x11, (v & 0xF) * 0x11);
-                                [l, l, l, a]
+                    let output = &mut dst[range];
+                    // Select the format once per row. A complete C8 table needs
+                    // neither a bounds check nor a fallback for each pixel.
+                    match (fmt, &table8) {
+                        (format::C8, Some(colors)) => {
+                            for (texel, &v) in output.chunks_exact_mut(4).zip(bytes) {
+                                texel.copy_from_slice(&colors[v as usize]);
                             }
-                        };
-                        texel.copy_from_slice(&c);
+                        }
+                        (format::C8, None) => {
+                            for (texel, &v) in output.chunks_exact_mut(4).zip(bytes) {
+                                texel.copy_from_slice(&pal(v as usize));
+                            }
+                        }
+                        (format::I8, _) => {
+                            for (texel, &v) in output.chunks_exact_mut(4).zip(bytes) {
+                                texel.fill(v);
+                            }
+                        }
+                        _ => {
+                            for (texel, &v) in output.chunks_exact_mut(4).zip(bytes) {
+                                let (a, l) = ((v >> 4) * 0x11, (v & 0xF) * 0x11);
+                                texel.copy_from_slice(&[l, l, l, a]);
+                            }
+                        }
                     }
                 }
             }
@@ -364,9 +379,21 @@ impl PaintedMips {
             let Some(data) = rgba.get(at..at + 4 * texels) else { break };
             at += 4 * texels;
             let mut sums = [0u64; 4];
-            for texel in data.chunks_exact(4) {
-                for (sum, &v) in sums.iter_mut().zip(texel) {
-                    *sum += u64::from(v);
+            // Eight independent RGBA sums at a time. Each lane sees at most
+            // 2^21 bytes before we widen to u64, even for large HD copies.
+            for batch in data.chunks(4 << 24) {
+                let mut subtotal = [0u32; 32];
+                let mut groups = batch.chunks_exact(32);
+                for group in &mut groups {
+                    for i in 0..32 {
+                        subtotal[i] += u32::from(group[i]);
+                    }
+                }
+                for (i, v) in subtotal.into_iter().enumerate() {
+                    sums[i % 4] += u64::from(v);
+                }
+                for (i, &v) in groups.remainder().iter().enumerate() {
+                    sums[i % 4] += u64::from(v);
                 }
             }
             let mean = sums.map(|sum| sum as f32 / texels as f32);
@@ -376,6 +403,9 @@ impl PaintedMips {
             let drifted = |c: usize| (mean[c] - first[c]).abs() > PLAIN_MIP_DRIFT;
             painted.color |= (0..3).any(drifted);
             painted.alpha |= drifted(3);
+            if painted.color && painted.alpha {
+                break;
+            }
         }
         painted
     }
@@ -670,7 +700,7 @@ impl TextureCache {
         uploads: &mut Vec<TextureUpload>,
         evictions: &mut Vec<u64>,
     ) -> u64 {
-        let replacements = self.replacements.clone();
+        let replacements = &self.replacements;
         let generation = match self.seen {
             Some((seen, generation)) if seen == frame => generation,
             _ => {
@@ -716,6 +746,7 @@ impl TextureCache {
                 generation
             }
         };
+        let mut checked_hash = None;
         if let Some(e) = self.entries.get_mut(&key) {
             e.used = frame;
             log_texture(&key, e.content, copies != Copies::None, data);
@@ -728,7 +759,9 @@ impl TextureCache {
             let changed = stale
                 || e.checked != frame && {
                     e.checked = frame;
-                    hash_bytes(data, hash_bytes(palette, 0)) != e.hash
+                    let hash = hash_bytes(data, hash_bytes(palette, 0));
+                    checked_hash = Some(hash);
+                    hash != e.hash
                 };
             if !changed {
                 let (variant, hd) = copies.pick(e.hd);
@@ -748,7 +781,7 @@ impl TextureCache {
 
         self.next_id += 1;
         let id = self.next_id;
-        let hash = hash_bytes(data, hash_bytes(palette, 0));
+        let hash = checked_hash.unwrap_or_else(|| hash_bytes(data, hash_bytes(palette, 0)));
         let (mut rgba, painted_mips) = decode_levels(&key, data, palette);
         let content = self.content_key(&key, data);
         log_texture(&key, content, copies != Copies::None, data);
@@ -836,6 +869,30 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing, no game data"]
+    fn perf_sample_textures() {
+        use std::{hint::black_box, time::Instant};
+        let data: Vec<_> = (0..2_000_000u32).map(|i| i.wrapping_mul(2654435761).to_be_bytes()[0]).collect();
+        let mut out = Vec::new();
+        for fmt in [Some(format::C8), Some(format::I8), Some(format::RGBA8), Some(format::CMPR), None] {
+            let mut times = [0; 151];
+            for ns in &mut times {
+                out.clear();
+                let start = Instant::now();
+                if let Some(fmt) = fmt {
+                    decode_level(black_box(fmt), 512, 512, black_box(&data), &data[..512], 1, &mut out);
+                    black_box(&out);
+                } else {
+                    black_box(PaintedMips::of(black_box(&data), 512, 512, 10));
+                }
+                *ns = start.elapsed().as_nanos();
+            }
+            times.sort_unstable();
+            eprintln!("512x512, {fmt:?} (None = mip analysis): {} ns", times[times.len() / 2]);
         }
     }
 
@@ -974,6 +1031,21 @@ mod tests {
         assert_eq!(of([[40; 4], [60; 4], [200; 4]]), PaintedMips { color: true, alpha: true });
         // No smaller levels: nothing to paint.
         assert_eq!(PaintedMips::of(&[10; 64], 4, 4, 1), PaintedMips::default());
+    }
+
+    #[test]
+    fn mip_sums_keep_channel_order_across_partial_groups() {
+        // Every possible tail length, including a one-texel level.
+        for width in 8..24 {
+            let mut data = [255, 128, 4, 67u8].repeat(width + width / 2);
+            let check = |data: &[u8]| PaintedMips::of(data, width as u32, 1, 2);
+            assert_eq!(check(&data), PaintedMips::default());
+            for p in data[width * 4..].chunks_exact_mut(4) {
+                p[3] = 255;
+            }
+            assert_eq!(check(&data), PaintedMips { color: false, alpha: true });
+            assert_eq!(check(&data[..data.len() - 1]), PaintedMips::default());
+        }
     }
 
     #[test]

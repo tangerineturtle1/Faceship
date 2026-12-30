@@ -389,8 +389,8 @@ fn turned_rows(turn: Option<&Turn>, y: &[u32], n: usize, width: usize, t: f32) -
 /// Puts the matrices of `turned` (a bit each), turned a share `t` of the way, into `out`; `turns`
 /// has the turn of each, by its number.
 fn turn_slots(out: &mut [u32], y: &[u32], turned: u16, turns: &[Option<Turn>], width: usize, t: f32) {
-    for n in (0..POSITION_MATRICES).filter(|n| turned >> n & 1 != 0) {
-        for (r, row) in turned_rows(turns.get(n).and_then(Option::as_ref), y, n, width, t).iter().enumerate() {
+    for (slot, n) in (0..POSITION_MATRICES).filter(|n| turned >> n & 1 != 0).enumerate() {
+        for (r, row) in turned_rows(turns.get(slot).and_then(Option::as_ref), y, n, width, t).iter().enumerate() {
             for (c, v) in row[..width].iter().enumerate() {
                 out[(3 * n + r) * width + c] = v.to_bits();
             }
@@ -459,9 +459,10 @@ pub struct Pairing {
     blocks: Vec<Blocks>,
     /// Where each job's block starts among the blended words.
     starts: Vec<u32>,
-    /// For each job, the turn of each of the bones it turns (see [`Job::turned`]), by the bone's
-    /// number: worked out once for the pair of frames.
-    turns: Vec<Vec<Option<Turn>>>,
+    /// Only the bones selected by each job's bit mask, in ascending slot order.
+    /// A missing turn still has a slot so later bones keep their indices.
+    turns: Vec<Option<Turn>>,
+    turn_starts: Vec<usize>,
     /// Matrix blocks of draws without a match, as they were before the camera's movement.
     undone: Vec<u32>,
     /// Draws matched; of those, how many moved too far to blend; and draws with no match.
@@ -534,6 +535,24 @@ fn pair_instances(
         }
         return camera;
     }
+    // Models, and the few pieces of one kind a menu or a counter is made of. (Particles are born
+    // and die, so their order says little.)
+    let ordered = |d: &Draw| d.source != 0 || bs.len() <= FEW_PIECES && projection(b, d).is_some_and(|p| p[6] != 0);
+    let ordered = bs.len() > 1 && as_.len() == bs.len() && draw(b, bs[0]).is_some_and(ordered);
+    // A group outside the scene camera never changes motion. If all
+    // its instances are already within the order slack, even a perfect
+    // alternative cannot change the result of in_order.
+    if ordered && as_.iter().zip(bs).all(|(&i, &j)| {
+        let Some(d) = draw(a, i) else { return false };
+        !in_view(d) && place(a, d).zip(draw(b, j).and_then(|d| place(b, d))).is_some_and(|(p, q)| {
+            #[cfg(test)]
+            LOOKED_AT.with(|n| n.set(n.get() + 1));
+            p.apart(&q).sqrt() <= ORDER_SLACK
+        })
+    }) {
+        pairs.extend(as_.iter().copied().zip(bs.iter().copied()));
+        return camera;
+    }
     let before: Vec<Option<(Place, bool)>> = as_.iter().map(|&i| draw(a, i).and_then(|d| Some((place(a, d)?, in_view(d))))).collect();
     let after = |motion: &Motion| Places::new(before.iter().map(|p| p.map(|(p, seen)| if seen { Place { at: motion.point(p.at), ..p } } else { p })));
     let to = Places::new(bs.iter().map(|&j| place(b, draw(b, j)?)));
@@ -565,25 +584,23 @@ fn pair_instances(
                 (least, motion, from) = (gap, *other, moved);
             }
         }
-        // What they all still did, in the same way: their drift.
-        let mut shifts: [Vec<f32>; 3] = Default::default();
-        mutual(&from, &to, bs.len(), |k, n| {
-            if let (Some(p), Some(q)) = (from.place(k), to.place(n)) {
-                (0..3).for_each(|c| shifts[c].push(q.at[c] - p.at[c]));
-            }
-        });
-        if shifts[0].len() >= DRIFT_MIN_PAIRS {
-            let drifted = motion.then_shifted(shifts.map(|mut s| median(&mut s).unwrap_or(0.0)));
-            let moved = after(&drifted);
-            if apart(&moved).is_some_and(|gap| gap < NEARER * least && gap + NEARER_BY < least) {
-                (motion, from) = (drifted, moved);
+        // A drift must improve on the current gap by more than NEARER_BY.
+        if least > NEARER_BY && as_.len().min(bs.len()) >= DRIFT_MIN_PAIRS {
+            let mut shifts: [Vec<f32>; 3] = Default::default();
+            mutual(&from, &to, bs.len(), |k, n| {
+                if let (Some(p), Some(q)) = (from.place(k), to.place(n)) {
+                    (0..3).for_each(|c| shifts[c].push(q.at[c] - p.at[c]));
+                }
+            });
+            if shifts[0].len() >= DRIFT_MIN_PAIRS {
+                let drifted = motion.then_shifted(shifts.map(|mut s| median(&mut s).unwrap_or(0.0)));
+                let moved = after(&drifted);
+                if apart(&moved).is_some_and(|gap| gap < NEARER * least && gap + NEARER_BY < least) {
+                    (motion, from) = (drifted, moved);
+                }
             }
         }
     }
-    // Models, and the few pieces of one kind a menu or a counter is made of. (Particles are born
-    // and die, so their order says little.)
-    let ordered = |d: &Draw| d.source != 0 || bs.len() <= FEW_PIECES && projection(b, d).is_some_and(|p| p[6] != 0);
-    let ordered = bs.len() > 1 && as_.len() == bs.len() && draw(b, bs[0]).is_some_and(ordered);
     if ordered && (0..bs.len()).all(|n| in_order(&from, &to, n)) {
         pairs.extend(as_.iter().copied().zip(bs.iter().copied()));
         return motion;
@@ -655,7 +672,8 @@ impl Places {
             let (low, high) = places.iter().flatten().fold((f32::MAX, f32::MIN), |(low, high), p| (low.min(p.at[c]), high.max(p.at[c])));
             high - low
         };
-        let axis = (0..3).max_by(|&p, &q| spread(p).total_cmp(&spread(q))).unwrap_or(0);
+        let spreads = [0, 1, 2].map(spread);
+        let axis = (0..3).max_by(|&p, &q| spreads[p].total_cmp(&spreads[q])).unwrap_or(0);
         let mut sorted: Vec<_> = places.iter().enumerate().filter_map(|(k, p)| p.map(|p| (p.at[axis], k, p))).collect();
         sorted.sort_by(|p, q| p.0.total_cmp(&q.0));
         Places { axis, sorted, places }
@@ -847,16 +865,45 @@ struct View {
 /// matrix in each, as bits.
 type Sample = (Motion, [u32; 7], [u32; 7], [[[u32; 4]; 3]; 2]);
 
+// Most draw keys occur only once. Keep their command index right in the map
+// and only allocate a list when a second instance actually arrives.
+type DrawGroups = HashMap<Key, Instances>;
+
+enum Instances {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl Instances {
+    fn push(&mut self, index: usize) {
+        match self {
+            Self::One(first) => {
+                let mut list = Vec::with_capacity(4);
+                list.extend([*first, index]);
+                *self = Self::Many(list);
+            }
+            Self::Many(list) => list.push(index),
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::One(first) => std::slice::from_ref(first),
+            Self::Many(list) => list,
+        }
+    }
+}
+
 impl View {
     /// Works the movement out from draws that are alone of their kind in both frames (so there
     /// is no doubt which is which): the movement most of the things seen agree on is the
     /// camera's, as most of a scene stands still. A model is drawn in as many parts as it has
     /// materials, all in one place: that is one thing, however many draws it takes.
-    fn find(a: &Frame, b: &Frame, in_a: &HashMap<Key, Vec<usize>>, in_b: &HashMap<Key, Vec<usize>>) -> Option<View> {
+    fn find(a: &Frame, b: &Frame, in_a: &DrawGroups, in_b: &DrawGroups) -> Option<View> {
         let mut samples = Vec::new();
         let mut alone: Vec<(usize, usize)> = in_b
             .iter()
-            .filter_map(|(k, bs)| match (in_a.get(k).map(Vec::as_slice), bs.as_slice()) {
+            .filter_map(|(k, bs)| match (in_a.get(k).map(Instances::as_slice), bs.as_slice()) {
                 (Some(&[i]), &[j]) => Some((i, j)),
                 _ => None,
             })
@@ -952,13 +999,17 @@ impl Pairing {
     /// Pairs the draws of frame `b` with those of the frame before it, `a`. `last` is the
     /// camera's movement up to `a`, if known: a movement that goes on is not taken for a cut.
     pub fn new(a: &Frame, b: &Frame, last: Option<&Motion>) -> Pairing {
-        let draws_of = |f: &Frame, with_texture: bool, skip: &dyn Fn(usize) -> bool| -> HashMap<Key, Vec<usize>> {
-            let mut map: HashMap<Key, Vec<usize>> = HashMap::default();
+        let draws_of = |f: &Frame, with_texture: bool, skip: &dyn Fn(usize) -> bool| -> DrawGroups {
+            let mut map = DrawGroups::default();
+            if with_texture {
+                // The second pass usually has few unmatched draws, often none.
+                map.reserve(f.commands.len() / 2);
+            }
             for (i, c) in f.commands.iter().enumerate() {
                 if let Command::Draw(d) = c
                     && !skip(i)
                 {
-                    map.entry(key(d, with_texture)).or_default().push(i);
+                    map.entry(key(d, with_texture)).and_modify(|group| group.push(i)).or_insert(Instances::One(i));
                 }
             }
             map
@@ -976,11 +1027,12 @@ impl Pairing {
 
         // Pairs of command indices (a, b), and the movement each draw of `b` goes with where it
         // is not the camera's.
-        let mut pairs = Vec::new();
+        let mut pairs = Vec::with_capacity(a.commands.len().min(b.commands.len()));
         let mut goes_with: HashMap<usize, Motion> = HashMap::default();
-        let mut pair_all = |in_a: &HashMap<Key, Vec<usize>>, in_b: &HashMap<Key, Vec<usize>>, pairs: &mut Vec<(usize, usize)>| {
+        let mut pair_all = |in_a: &DrawGroups, in_b: &DrawGroups, pairs: &mut Vec<(usize, usize)>| {
             for (k, bs) in in_b {
                 if let Some(as_) = in_a.get(k) {
+                    let (as_, bs) = (as_.as_slice(), bs.as_slice());
                     let in_view_a = |d: &Draw| in_view(a, d, false);
                     let own = pair_instances(a, b, &motions, &in_view_a, as_, bs, pairs);
                     if own != motion {
@@ -991,15 +1043,17 @@ impl Pairing {
         };
         pair_all(&in_a, &in_b, &mut pairs);
         // What is left over may be things whose texture changed (an animated one).
-        let (mut used_a, mut used_b) = (vec![false; a.commands.len()], vec![false; b.commands.len()]);
-        for &(i, j) in &pairs {
-            (used_a[i], used_b[j]) = (true, true);
+        if pairs.len() < a.commands.len().min(b.commands.len()) {
+            let (mut used_a, mut used_b) = (vec![false; a.commands.len()], vec![false; b.commands.len()]);
+            for &(i, j) in &pairs {
+                (used_a[i], used_b[j]) = (true, true);
+            }
+            // (Not those that had others like them to choose from and found none.)
+            let settled = |f: &Frame, i: usize, others: &DrawGroups| draw(f, i).is_some_and(|d| others.contains_key(&key(d, true)));
+            let left_a = draws_of(a, false, &|i| used_a[i] || settled(a, i, &in_b));
+            let left_b = draws_of(b, false, &|j| used_b[j] || settled(b, j, &in_a));
+            pair_all(&left_a, &left_b, &mut pairs);
         }
-        // (Not those that had others like them to choose from and found none.)
-        let settled = |f: &Frame, i: usize, others: &HashMap<Key, Vec<usize>>| draw(f, i).is_some_and(|d| others.contains_key(&key(d, true)));
-        let left_a = draws_of(a, false, &|i| used_a[i] || settled(a, i, &in_b));
-        let left_b = draws_of(b, false, &|j| used_b[j] || settled(b, j, &in_a));
-        pair_all(&left_a, &left_b, &mut pairs);
 
         let mut match_of: Vec<Option<usize>> = vec![None; b.commands.len()];
         for (i, j) in pairs {
@@ -1007,6 +1061,7 @@ impl Pairing {
         }
         let mut pairing = Pairing { draws: vec![DrawJobs::default(); b.commands.len()], camera: view.as_ref().map(|v| v.motion), ..Default::default() };
         let mut jobs: HashMap<Job, Option<u32>> = HashMap::default();
+        jobs.reserve(in_b.len());
         let mut bones: HashMap<(u32, u32, bool), Bones> = HashMap::default();
         let mut alone: HashMap<(u32, u64), Option<u32>> = HashMap::default();
         for (j, command) in b.commands.iter().enumerate() {
@@ -1095,7 +1150,14 @@ impl Pairing {
             pairing.jobs.clear();
             pairing.draws.fill(DrawJobs::default());
         }
-        pairing.turns = pairing.jobs.iter().map(|job| job.turns(a, b, &pairing.undone)).collect();
+        pairing.turns.reserve(pairing.jobs.iter().map(|j| j.turned.count_ones() as usize).sum());
+        pairing.turn_starts.reserve(pairing.jobs.len());
+        for job in &pairing.jobs {
+            pairing.turn_starts.push(pairing.turns.len());
+            if job.turned != 0 {
+                job.append_turns(a, b, &pairing.undone, &mut pairing.turns);
+            }
+        }
         pairing.place(b);
         pairing
     }
@@ -1152,7 +1214,7 @@ impl Pairing {
         let at = u32::try_from(at).ok()?;
         let j = self.starts.partition_point(|&start| start <= at).checked_sub(1)?;
         let job = self.jobs.get(j)?;
-        job.word(a, b, &self.undone, &self.turns[j], t, (at - self.starts[j]) as usize)
+        job.word(a, b, &self.undone, &self.turns[self.turn_starts[j]..], t, (at - self.starts[j]) as usize)
     }
 
     /// Writes the blocks of frame `b` blended a share `t` of the way from frame `a` into `out`,
@@ -1160,9 +1222,9 @@ impl Pairing {
     /// written once, in order, and none is read: `out` may be the GPU's memory.
     pub fn fill(&self, a: &Frame, b: &Frame, t: f32, out: &mut [u32]) {
         let mut rest = out;
-        for (job, turns) in self.jobs.iter().zip(&self.turns) {
+        for (job, &start) in self.jobs.iter().zip(&self.turn_starts) {
             let (here, after) = rest.split_at_mut(job.len());
-            job.fill(a, b, &self.undone, turns, t, here);
+            job.fill(a, b, &self.undone, &self.turns[start..], t, here);
             rest = after;
         }
     }
@@ -1173,10 +1235,10 @@ impl Pairing {
     /// they were.
     pub fn fill_for_motion(&self, a: &Frame, b: &Frame, t: f32, out: &mut [u32]) {
         let mut rest = out;
-        for (job, turns) in self.jobs.iter().zip(&self.turns) {
+        for (job, &start) in self.jobs.iter().zip(&self.turn_starts) {
             let (here, after) = rest.split_at_mut(job.len());
             if matches!(job.kind, Kind::Matrices | Kind::XfRegs) {
-                job.fill(a, b, &self.undone, turns, t, here);
+                job.fill(a, b, &self.undone, &self.turns[start..], t, here);
             }
             rest = after;
         }
@@ -1330,12 +1392,12 @@ impl Job {
         (0..self.len()).all(|w| !self.blends(w, x, y) || x[w] == y[w])
     }
 
-    /// The turn of each bone the job turns, by its number (none for the others, and where its
-    /// block cannot be read): found once for the pair of frames, and used for every picture between.
-    fn turns(&self, a: &Frame, b: &Frame, undone: &[u32]) -> Vec<Option<Turn>> {
-        let Some((x, y)) = self.words(a, b, undone).filter(|_| self.turned != 0) else { return Vec::new() };
+    fn append_turns(&self, a: &Frame, b: &Frame, undone: &[u32], turns: &mut Vec<Option<Turn>>) {
+        let words = self.words(a, b, undone);
         let width = if self.kind == Kind::Normals { 3 } else { 4 };
-        (0..POSITION_MATRICES).map(|n| if self.turned >> n & 1 != 0 { Turn::between(&slot_rows(x, n, width), &slot_rows(y, n, width)) } else { None }).collect()
+        for n in (0..POSITION_MATRICES).filter(|n| self.turned >> n & 1 != 0) {
+            turns.push(words.and_then(|(x, y)| Turn::between(&slot_rows(x, n, width), &slot_rows(y, n, width))));
+        }
     }
 
     /// Word `w` of the block, blended (see [`Job::fill`], which writes the same).
@@ -1350,7 +1412,8 @@ impl Job {
         let width = if self.kind == Kind::Normals { 3 } else { 4 };
         let n = w / (3 * width);
         if n < POSITION_MATRICES && self.turned >> n & 1 != 0 {
-            return Some(turned_rows(turns.get(n).and_then(Option::as_ref), y, n, width, t)[w / width % 3][w % width].to_bits());
+            let slot = (self.turned & ((1 << n) - 1)).count_ones() as usize;
+            return Some(turned_rows(turns.get(slot).and_then(Option::as_ref), y, n, width, t)[w / width % 3][w % width].to_bits());
         }
         Some(mix(x[w], y[w], t))
     }
@@ -1498,6 +1561,26 @@ pub(crate) mod tests {
         }
         assert!(!moves_alone(&camera, &rock, &grown));
     }
+    #[test]
+    #[ignore = "release timing, no game data"]
+    fn perf_sample_draw_pairing() {
+        use std::{hint::black_box, time::Instant};
+        for repeat in [1, 4] {
+            let scene = |dx: f32| frame(&(0..1200).map(|i| (1 + i / repeat, i as f32 * 10.0 + dx)).collect::<Vec<_>>());
+            let (a, b) = (scene(0.0), scene(0.5));
+            let mut times = [0; 151];
+            for us in &mut times {
+                let start = Instant::now();
+                let pairing = black_box(Pairing::new(black_box(&a), black_box(&b), None));
+                assert_eq!(pairing.matched, 1200);
+                drop(pairing);
+                *us = start.elapsed().as_nanos();
+            }
+            times.sort_unstable();
+            eprintln!("1200 draws, {repeat} per key: {} ns", times[times.len() / 2]);
+        }
+    }
+
     /// A model drawn in many parts is one thing: however many, it is not taken for the camera.
     #[test]
     fn a_character_of_many_parts_is_not_the_camera() {
@@ -1895,7 +1978,11 @@ pub(crate) mod tests {
     #[test]
     fn a_dense_clump_does_not_hold_the_frame_up() {
         let clump = |x: f32| frame(&vec![(0x100, x); 4000]);
-        let (a, b) = (clump(0.0), clump(1.0));
+        // Check the direct ordered path as well as the sorted search below.
+        let (a, near, b) = (clump(0.0), clump(1.0), clump(2.0));
+        LOOKED_AT.with(|n| n.set(0));
+        assert_eq!(Pairing::new(&a, &near, None).matched, 4000);
+        assert_eq!(LOOKED_AT.with(std::cell::Cell::get), 4000);
         LOOKED_AT.with(|n| n.set(0));
         let pairing = Pairing::new(&a, &b, None);
         // Counted, not timed (a busy machine made a time limit fail): each instance looks at no
@@ -2286,6 +2373,25 @@ pub(crate) mod tests {
                 assert_rows(&normal, &expected);
                 assert_rows(&bone_at(&a, &b, 0, t).0, &still);
             }
+        }
+    }
+
+    #[test]
+    fn several_separated_turns_keep_their_slots_in_both_blocks() {
+        let at = [0.0, 0.0, -500.0];
+        let mut bones = [bone(0.0, at); 10];
+        let a = skinned(&bones);
+        let angles = [(1, 80.0), (5, -72.0), (9, 64.0)];
+        for (n, angle) in angles {
+            bones[n] = bone(angle, at);
+        }
+        let b = skinned(&bones);
+        for (n, angle) in angles {
+            let (position, normal) = bone_at(&a, &b, n, 0.5);
+            let mut expected = bone(angle * 0.5, at);
+            assert_rows(&position, &expected);
+            expected.iter_mut().for_each(|r| r[3] = 0.0);
+            assert_rows(&normal, &expected);
         }
     }
 
