@@ -91,6 +91,10 @@ All 250 missions and the eight world maps have been visited on Windows.
 
 The view widens for 21:9, 32:9 or a custom aspect ratio instead of stretching. The game still ticks at 60 a second, with extra frames drawn in between, so it can run at whatever your monitor does. HDR is supported and can be calibrated in the settings. The optional HD texture pack is upscaled from your copy's textures on your own GPU.
 
+**HD controller prompts** are prepared while the game compiles, even if you leave the full HD texture pack off. The launcher, settings and in-game prompts use your copy's fonts. The build covers Xbox, PlayStation, Switch, Steam, keyboard, mouse and supported VR inputs. Changing a binding or plugging in another controller needs no rebuild.
+
+Run setup or `sb4 build` once to populate `hd/prompts`. If that cache is missing, labels are composed as needed. With the full pack enabled, the builder also keeps every font sheet, button and guidance card used by the prompts. Compatible older packs keep their existing copies when updated. For Android, rebuild and import your private game bundle to carry over the labels.
+
 Path tracing covers the whole game on GPUs with Vulkan ray tracing. It isn't available on macOS, and on Linux our own denoiser hasn't been seen on a real GPU yet.
 
 | | Windows | Linux | macOS |

@@ -341,11 +341,9 @@ pub struct Theme {
     minus: Option<Picture>,
     square: Option<Picture>,
     sparkle: Option<Picture>,
-    /// The art the button prompts are built from (see [`crate::prompts`]): at the game's own
-    /// size, and from the HD texture pack's copies when it has them.
-    prompt_art: [Option<Art>; 2],
-    /// The prompt pictures uploaded so far, by what they show and whether from the HD art.
-    prompt_pictures: RefCell<HashMap<(Symbol, bool), TextureHandle>>,
+    /// Controller prompts stay sharp independently of the full texture pack.
+    prompt_art: Option<Art>,
+    prompt_pictures: RefCell<HashMap<Symbol, TextureHandle>>,
     /// The buttons the hints show now.
     prompts: Cell<Prompts>,
     /// The characters drawn on a closed and an open list, chosen from what the font has.
@@ -780,10 +778,7 @@ impl Theme {
             &kit.balloon_outline,
         );
         let button_box = slices(&kit.button, &None);
-        let prompt_art = match &assets.icon_font {
-            Some(pictures) => [Art::new(pictures, &body_font, false), Art::new(pictures, &body_font, true).filter(|art| art.scale() > 1)],
-            None => [None, None],
-        };
+        let prompt_art = assets.icon_font.as_ref().and_then(|pictures| Art::for_ui(pictures, &body_font, assets.prompt_root.as_deref()));
         Some(Theme {
             body: upload_font(ctx, body_font),
             title: assets.title_font.map(|f| upload_font(ctx, f)),
@@ -1267,10 +1262,9 @@ impl Theme {
     /// `height` tall, its right edge and middle at `at`. Returns its area, or `None` when the
     /// game's files did not give the art to build it from.
     pub fn prompt(&self, painter: &Painter, symbol: Symbol, at: Pos2, height: f32) -> Option<Rect> {
-        let hd = SHOW_HD.load(Ordering::Relaxed) && self.prompt_art[1].is_some();
-        let art = self.prompt_art[usize::from(hd)].as_ref()?;
+        let art = self.prompt_art.as_ref()?;
         let mut pictures = self.prompt_pictures.borrow_mut();
-        let texture = pictures.entry((symbol, hd)).or_insert_with(|| {
+        let texture = pictures.entry(symbol).or_insert_with(|| {
             let picture = art.hint(symbol);
             let image = egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.rgba);
             painter.ctx().load_texture(format!("prompt {symbol:?}"), image, egui::TextureOptions::LINEAR)

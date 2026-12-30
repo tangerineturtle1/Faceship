@@ -17,6 +17,13 @@ pub struct Found {
 }
 
 impl Found {
+    /// The launcher can choose different text fonts by locale or theme. The
+    /// game also draws prompts on layout buttons and guidance cards. Check
+    /// every alias because identical textures share a key across archives.
+    pub fn prompt_source(&self) -> bool {
+        self.uses.iter().any(|path| sb4_hd::prompt_source(path))
+    }
+
     /// Every way the texture is stored with smaller levels of its own: `texture`, then `others`.
     pub fn stored(&self) -> impl Iterator<Item = &GameTexture> {
         std::iter::once(&self.texture).chain(&self.others)

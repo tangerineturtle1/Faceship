@@ -50,7 +50,7 @@ pub const BYTES_A_TEXEL: f64 = 38.0;
 /// The recipe the pack builder makes a pack with now (`RECIPE` of `sb4-hd-pack`, which has a
 /// test that the two are the same). A finished pack of another recipe is still used by the game,
 /// and is offered to be made again.
-pub const PACK_RECIPE: u32 = 8;
+pub const PACK_RECIPE: u32 = 9;
 
 /// The models a pack is made with, as `hd/models` holds them, with the size of each file (the
 /// builder has the table of where each is fetched from and its checksum, and a test that these

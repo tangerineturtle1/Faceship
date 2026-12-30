@@ -45,12 +45,19 @@ pub const MADE: &str = sb4_hd::manage::MADE_NOTE;
 /// each way it is stored with them (see [`hd_levels`] and `sb4_hd::painted_key`); every other
 /// copy is as recipe 7 made it, and a recipe 7 pack is brought up to date in place, its painted
 /// copies (and any texture new to the scan) made and nothing else (see [`carries_over`]).
-pub const RECIPE: u32 = 8;
+/// 9: keep every sheet and layout picture used for controller prompts,
+/// even a blank sheet or one that would usually keep its original.
+pub const RECIPE: u32 = 9;
 
-/// Whether a pack stamped `built` is brought up to date in place by a build stamped `stamp`: it
-/// was built by recipe 7 the way this build builds (models, layout, fidelity), which made every
-/// copy as recipe 8 does but the painted ones.
+/// Compatible builds only need the missing files. Recipe 7 predates
+/// painted mip copies. Recipe 8 already made those.
 fn carries_over(built: &str, stamp: &str) -> bool {
+    if built == stamp {
+        return false;
+    }
+    if built == stamp.replacen(&format!("recipe = {RECIPE}\n"), "recipe = 8\n", 1) {
+        return true;
+    }
     let without_painted: String = stamp.lines().filter(|line| *line != sb4_hd::PAINTED_NOTE).map(|line| format!("{line}\n")).collect();
     built == without_painted.replacen(&format!("recipe = {RECIPE}\n"), "recipe = 7\n", 1)
 }
@@ -229,6 +236,7 @@ pub fn asked(found: &[Found], listed: &dyn Fn(u64) -> Option<crate::reviewed::Ac
         .iter()
         .map(|f| {
             let word = match listed(f.key) {
+                Some(Action::Leave) if f.prompt_source() => Asked::Smooth,
                 Some(Action::Leave) => Asked::Leave,
                 _ => groups.get(&group_of(&f.texture)).copied().unwrap_or(Asked::Network),
             };
@@ -359,7 +367,7 @@ pub fn hd_levels(f: &Found, level0: Rgba, up: &Upscaler, how: upscale::Make) -> 
     let wrap = (t.wrap_s, t.wrap_t);
     let kind = upscale::kind_of(t, uses, &level0);
     let (top, made) = top_level(&level0, kind, wrap, up, how);
-    if same_picture(&level0, &top, wrap) {
+    if !f.prompt_source() && same_picture(&level0, &top, wrap) {
         return (None, Made::Same);
     }
     // Each level of a texture with painted levels shows something of its own, and the game
@@ -461,7 +469,7 @@ pub fn left_out_marker(pack: &Path, key: u64) -> PathBuf {
 pub fn lacking(found: &[Found], pack: &Path, needs_file: &dyn Fn(&Found) -> bool) -> (usize, u64) {
     let mut count = 0;
     let mut texels = 0u64;
-    for f in found.iter().filter(|f| !done(pack, f.key) && needs_file(f)) {
+    for f in found.iter().filter(|f| !done(pack, f) && needs_file(f)) {
         count += 1;
         texels += f.texture.width as u64 * f.texture.height as u64;
     }
@@ -469,8 +477,8 @@ pub fn lacking(found: &[Found], pack: &Path, needs_file: &dyn Fn(&Found) -> bool
 }
 
 /// Whether an earlier build for this model and layout already dealt with the texture.
-pub fn done(pack: &Path, key: u64) -> bool {
-    file_for(pack, key).is_file() || left_out_marker(pack, key).is_file()
+pub fn done(pack: &Path, f: &Found) -> bool {
+    file_for(pack, f.key).is_file() || (!f.prompt_source() && left_out_marker(pack, f.key).is_file())
 }
 
 /// Takes the lock for building the pack at `pack`, so that two builds do not write over each
@@ -531,7 +539,7 @@ fn prepare(pack: &Path, stamp: &str) -> Result<(), String> {
     if current != stamp && carries_over(&current, stamp) {
         // (Stamped at once: a build broken off finds the painted copies still missing, and
         // makes them.)
-        eprintln!("[hd-pack] a recipe 7 pack: its copies stay, and what recipe {RECIPE} adds to them is made");
+        eprintln!("[hd-pack] keeping compatible copies and adding missing textures for recipe {RECIPE}");
         std::fs::write(&stamp_path, stamp).map_err(|e| e.to_string())?;
     } else if current != stamp {
         let mut removed = 0;
@@ -626,7 +634,7 @@ fn make_one(
         let path = pack.join(MADE);
         writeln!(progress.lock().unwrap().made_log, "{:016x} {made:?} {word:?}", f.key).map_err(|e| format!("{}: {e}", path.display()))
     };
-    if !worth_upscaling(t, &level0) {
+    if !f.prompt_source() && !worth_upscaling(t, &level0) {
         progress.lock().unwrap().summary.skipped += 1;
         return Ok(());
     }
@@ -897,9 +905,14 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set, version:
             } else {
                 summary.kept += 1;
             }
-        } else if left_out_marker(pack, f.key).is_file() {
+        } else if done(pack, f) {
             summary.left += 1;
         } else {
+            // An older build may have left a prompt sheet at its original size.
+            let marker = left_out_marker(pack, f.key);
+            if marker.is_file() {
+                std::fs::remove_file(&marker).map_err(|e| format!("{}: {e}", marker.display()))?;
+            }
             todo.push(f);
         }
     }
@@ -1023,6 +1036,9 @@ pub fn build(found: &[Found], up: &Upscaler, pack: &Path, models: &Set, version:
     }
     if let Some(e) = failure.lock().unwrap().clone() {
         return Err(e);
+    }
+    if let Some(f) = found.iter().find(|f| f.prompt_source() && !file_for(pack, f.key).is_file()) {
+        return Err(format!("Missing controller prompt source after build: {}", f.texture.source));
     }
     // (Counted from the folder: making a group alike can leave one of it without a copy.)
     let mut manifest = manifest_after(pack, models, found, version);
@@ -1238,8 +1254,8 @@ mod tests {
             upscale::MOST_DITHER,
             ARBITRARY_MIP,
         );
-        let recipe_8 = (8, ((4.0, 16.0), 0.03), (12.0 / 255.0, 32.0 / 255.0), (0.45, 0.8), 0.09, 24.0 / 255.0, 6.0);
-        assert_eq!(now, recipe_8, "raise pack::RECIPE with these, and this test's values with it");
+        let recipe_9 = (9, ((4.0, 16.0), 0.03), (12.0 / 255.0, 32.0 / 255.0), (0.45, 0.8), 0.09, 24.0 / 255.0, 6.0);
+        assert_eq!(now, recipe_9, "raise pack::RECIPE with these, and this test's values with it");
     }
 
     #[test]
@@ -1526,14 +1542,28 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_alias_needs_a_real_copy_after_an_older_pack_skipped_it() {
+        let (root, pack) = hd_folder("prompt");
+        let mut f = found(5, "Other");
+        put(&pack, 5, "original");
+        assert!(done(&pack, &f));
+        f.uses.push("LocalizeData/Fr/LayoutData/Font.arc:PictureFont.BRFNT (PictureFont.BRFNT#2)".into());
+        assert!(!done(&pack, &f));
+        assert_eq!(lacking(std::slice::from_ref(&f), &pack, &|_| true), (1, 1024));
+        put(&pack, 5, "dds");
+        assert!(done(&pack, &f));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_pack_built_another_way_starts_over() {
         let pack = std::env::temp_dir().join(format!("sb4-hd-pack-over-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&pack);
         std::fs::create_dir_all(&pack).unwrap();
         let stamp = stamp(&models());
-        assert!(stamp.contains("recipe = 8\n") && stamp.contains("agreeing_model = "), "{stamp}");
+        assert!(stamp.contains("recipe = 9\n") && stamp.contains("agreeing_model = "), "{stamp}");
         // A recipe 6 pack: copies, markers, its list of how they were made and its manifest go.
-        let older = stamp.replacen("recipe = 8\n", "recipe = 6\n", 1);
+        let older = stamp.replacen("recipe = 9\n", "recipe = 6\n", 1);
         for name in ["0000000000000001.dds", "0000000000000002.original", MADE, sb4_hd::MANIFEST] {
             std::fs::write(pack.join(name), b"x").unwrap();
         }
@@ -1560,7 +1590,9 @@ mod tests {
         std::fs::create_dir_all(&pack).unwrap();
         let stamp = stamp(&models());
         assert!(stamp.contains(sb4_hd::PAINTED_NOTE), "{stamp}");
-        let seven = stamp.replacen("recipe = 8\n", "recipe = 7\n", 1).replacen(&format!("{}\n", sb4_hd::PAINTED_NOTE), "", 1);
+        let eight = stamp.replacen("recipe = 9\n", "recipe = 8\n", 1);
+        assert!(carries_over(&eight, &stamp));
+        let seven = stamp.replacen("recipe = 9\n", "recipe = 7\n", 1).replacen(&format!("{}\n", sb4_hd::PAINTED_NOTE), "", 1);
         assert!(carries_over(&seven, &stamp) && !carries_over(&stamp, &stamp));
         let other_models = seven.replacen("model = \"", "model = \"x", 1);
         assert!(!carries_over(&other_models, &stamp));

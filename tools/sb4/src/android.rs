@@ -42,9 +42,10 @@ pub fn make(root: &Path, game: &Path, hd: bool, out: Option<&str>) -> AnyResult<
     println!("\n==> [1/3] Recompiling the game's code (game/code)");
     build::recompile_for(root, game)?;
     println!("\n==> [2/3] Building the game for Android (game/target/{TARGET}/release)");
-    let library = build::android_library(root, TARGET, &ndk.environment())?;
+    let (library, prompts) = build::with_prompts(root, game, hd, || build::android_library(root, TARGET, &ndk.environment()));
+    let library = library?;
     println!("\n==> [3/3] Packing it with the game's files");
-    let bundle = pack_bundle(&out, game, &library, hd.then_some(pack.as_path()))?;
+    let bundle = pack_bundle(&out, game, &library, hd.then_some(pack.as_path()), prompts.as_deref())?;
 
     let size = std::fs::metadata(&bundle).map_or(0, |m| m.len());
     println!("\nMade: {} ({:.1} GB)", bundle.display(), size as f64 / 1e9);
@@ -277,7 +278,7 @@ fn files_under(folder: &Path) -> std::io::Result<Vec<(String, PathBuf, u64)>> {
 /// Packs the zip: `manifest.json` first, then the library, the game's files and the HD pack, none
 /// of them compressed (the game's files are already). The app reads the manifest's fields by name
 /// (`GameBundleManifest`).
-fn pack_bundle(out: &Path, game: &Path, library: &Path, pack: Option<&Path>) -> AnyResult<PathBuf> {
+fn pack_bundle(out: &Path, game: &Path, library: &Path, pack: Option<&Path>, prompts: Option<&Path>) -> AnyResult<PathBuf> {
     let mut id = [0u8; 6];
     std::fs::File::open(game.join("sys").join("boot.bin")).and_then(|mut file| file.read_exact(&mut id))?;
     if !id.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
@@ -292,6 +293,12 @@ fn pack_bundle(out: &Path, game: &Path, library: &Path, pack: Option<&Path>) -> 
             let inside = files_under(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
             files.extend(inside.into_iter().map(|(file, path, size)| (format!("{name}{file}"), path, size)));
         }
+    }
+    if let Some(path) = prompts {
+        let name = path.file_name().ok_or("missing prompt file name")?.to_string_lossy();
+        let entry = format!("extracted/hd/prompts/{name}");
+        files.retain(|(file, ..)| *file != entry);
+        files.push((entry, path.to_path_buf(), std::fs::metadata(path)?.len()));
     }
     let total: u64 = files.iter().map(|(_, _, size)| size).sum();
     if let Some(free) = build::free_space_gb(out)
@@ -479,13 +486,16 @@ mod tests {
         put(game.join("files/.DS_Store"), b"not the game's");
         put(pack.join("pack.toml"), b"recipe = 7");
         put(library.clone(), b"\0faceship_contract_v1\0");
+        let prompts = dir.join("test.buttons");
+        put(prompts.clone(), b"cached labels");
         for with_pack in [false, true] {
-            let made = pack_bundle(&out, &game, &library, with_pack.then_some(pack.as_path())).unwrap();
+            let made = pack_bundle(&out, &game, &library, with_pack.then_some(pack.as_path()), Some(&prompts)).unwrap();
             assert_eq!(made, out.join("faceship-game-SB4E01-c1.zip"));
             let mut zip = zip::ZipArchive::new(std::fs::File::open(&made).unwrap()).unwrap();
             let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned()).collect();
             let mut expected = vec!["manifest.json", "lib/arm64-v8a/libmain.so", "extracted/files/a b/c.arc", "extracted/sys/boot.bin", "extracted/sys/main.dol"];
             expected.extend(with_pack.then_some("hd/pack/pack.toml"));
+            expected.push("extracted/hd/prompts/test.buttons");
             assert_eq!(names, expected);
             let mut text = String::new();
             zip.by_name("manifest.json").unwrap().read_to_string(&mut text).unwrap();

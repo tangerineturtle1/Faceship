@@ -27,6 +27,9 @@ use sb4_settings::{
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+mod cache;
+pub use cache::prepare;
+
 // ---------------------------------------------------------------------------------------------
 // What is shown
 // ---------------------------------------------------------------------------------------------
@@ -568,15 +571,15 @@ struct Mask {
 
 impl Letters {
     fn new(font: &BitmapFont, hd: bool) -> Letters {
-        let scale = if hd && font.sheets.iter().all(|s| s.hd.is_some()) { sb4_hd::SCALE } else { 1 };
+        let scale = if hd && font.sheets.iter().any(|s| s.hd.is_some()) { sb4_hd::SCALE } else { 1 };
         // Of each sheet only the pixels this scale is drawn from are kept: the font's own, or
         // the HD pack's copy of them (sixteen times as many), not both for each scale.
         let sheets = font
             .sheets
             .iter()
-            .map(|s| match scale {
-                1 => Sheet { width: s.width, height: s.height, rgba: s.rgba.clone(), hd: None },
-                _ => Sheet { width: s.width, height: s.height, rgba: Vec::new(), hd: s.hd.clone() },
+            .map(|s| match &s.hd {
+                Some(_) if hd => Sheet { width: s.width, height: s.height, rgba: Vec::new(), hd: s.hd.clone() },
+                _ => Sheet { width: s.width, height: s.height, rgba: s.rgba.clone(), hd: None },
             })
             .collect();
         let font = BitmapFont {
@@ -613,13 +616,14 @@ impl Letters {
         for ch in text.chars() {
             let Some(glyph) = self.font.glyphs.get(&ch) else { continue };
             let sheet = self.font.sheets.get(glyph.sheet as usize)?;
-            let (pixels, stride) = match (&sheet.hd, s) {
-                (Some((w, _, pixels)), 4) => (pixels.as_slice(), *w),
-                _ => (sheet.rgba.as_slice(), sheet.width),
+            // A missing page only affects glyphs on that page.
+            let (pixels, stride, step) = match (&sheet.hd, s) {
+                (Some((w, _, pixels)), sb4_hd::SCALE) => (pixels.as_slice(), *w, 1),
+                _ => (sheet.rgba.as_slice(), sheet.width, s),
             };
             for y in 0..height {
                 for x in 0..glyph.width * s {
-                    let i = (((glyph.y * s + y) * stride + glyph.x * s + x) * 4) as usize;
+                    let i = (((glyph.y * s + y) / step * stride + (glyph.x * s + x) / step) * 4) as usize;
                     let Some(p) = pixels.get(i..i + 4) else { continue };
                     // White with alpha in a one-channel sheet; brightness tells lettering from
                     // a dark outline in a two-channel one.
@@ -695,8 +699,7 @@ enum Fill {
     Down,
 }
 
-/// The game's art the prompts are built from, at one size: the game's own (`scale` 1) or the
-/// HD texture pack's copies (`scale` 4).
+/// The game's prompt sources at their native size or at the HD prompt scale.
 pub struct Art {
     scale: u32,
     cell: (u32, u32),
@@ -710,6 +713,7 @@ pub struct Art {
     /// The pictures made so far: by what they show, and whether for a line of its own (see
     /// [`Art::hint`]).
     made: Mutex<HashMap<(Symbol, bool), Bitmap>>,
+    prepared: Option<Mutex<cache::Cache>>,
 }
 
 const WHITE: [u8; 3] = [246, 247, 250];
@@ -787,21 +791,22 @@ fn small_label(key: Key) -> &'static str {
 }
 
 impl Art {
-    /// Builds the art from the game's picture font and message font; with `hd`, from the HD
-    /// texture pack's copies of their sheets where both fonts have them. `None` when the
-    /// picture font has not the buttons the prompts are built on.
+    /// Use the existing prompt compositor at four times the original
+    /// resolution, even without the optional texture pack. Each source
+    /// glyph uses its own HD sheet if available.
     pub fn new(pictures: &BitmapFont, text: &BitmapFont, hd: bool) -> Option<Art> {
-        let all_hd = |font: &BitmapFont| font.sheets.iter().all(|s| s.hd.is_some());
-        let scale = if hd && all_hd(pictures) && all_hd(text) { sb4_hd::SCALE } else { 1 };
+        let scale = if hd { sb4_hd::SCALE } else { 1 };
         let cell_size = (pictures.cell_width * scale, pictures.cell_height * scale);
         let cell_of = |wii: Wii| -> Option<Cell> {
             let glyph = pictures.glyphs.get(&wii.glyph())?;
             let sheet = pictures.sheets.get(glyph.sheet as usize)?;
-            let (pixels, stride) = match (&sheet.hd, scale) {
-                (Some((w, _, pixels)), 4) => (pixels.as_slice(), *w),
-                _ => (sheet.rgba.as_slice(), sheet.width),
+            let picture = match (&sheet.hd, hd) {
+                (Some((w, _, pixels)), true) => Bitmap::cut(pixels, *w, glyph.x * scale, glyph.y * scale, cell_size.0, cell_size.1)?,
+                _ => {
+                    let cell = Bitmap::cut(&sheet.rgba, sheet.width, glyph.x, glyph.y, pictures.cell_width, pictures.cell_height)?;
+                    if hd { cell.resized(cell_size.0, cell_size.1) } else { cell }
+                }
             };
-            let picture = Bitmap::cut(pixels, stride, glyph.x * scale, glyph.y * scale, cell_size.0, cell_size.1)?;
             Some(Cell { picture, glyph_width: glyph.width * scale })
         };
         let mut cells = HashMap::new();
@@ -831,6 +836,7 @@ impl Art {
             letters: Letters::new(text, scale == sb4_hd::SCALE),
             ink: two_ink,
             made: Mutex::new(HashMap::new()),
+            prepared: None,
         })
     }
 
@@ -870,10 +876,11 @@ impl Art {
         if let Some(made) = self.made.lock().unwrap_or_else(|e| e.into_inner()).get(&(symbol, roomy)) {
             return made.clone();
         }
-        let picture = match (symbol, roomy) {
+        let prepared = self.prepared.as_ref().and_then(|file| file.lock().ok()?.read((symbol, roomy)));
+        let picture = prepared.unwrap_or_else(|| match (symbol, roomy) {
             (Symbol::Input(InputBind::Key(key)), true) => self.key(key_label(key), self.cell.0 * 2, 0.86),
             _ => self.draw(symbol),
-        };
+        });
         self.made.lock().unwrap_or_else(|e| e.into_inner()).insert((symbol, roomy), picture.clone());
         picture
     }

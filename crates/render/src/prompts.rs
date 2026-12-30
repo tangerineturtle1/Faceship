@@ -86,7 +86,7 @@ const CARDS: [(&str, &str, Face, f32); 16] = [
 /// What was read from the game's files.
 struct Loaded {
     targets: HashMap<u64, Target>,
-    /// The art at the game's own size and, with the HD texture pack, at the pack's.
+    /// The original cells and the independently prepared HD controller labels.
     small: Art,
     big: Option<Art>,
 }
@@ -209,6 +209,33 @@ impl Replacements for PromptTextures {
         self.loaded().is_some_and(|l| l.targets.contains_key(&key))
     }
 
+    fn paint_upload(&self, key: u64, upload: &mut sb4_gx::frame::TextureUpload) {
+        // A real HD or community copy follows the usual loader, including
+        // its mip chain. Otherwise keep the larger labels in the upload
+        // itself. Only single-level UI textures are eligible. Bound the
+        // staging and device allocation, even for a modded font.
+        let (w, h) = (upload.width, upload.height);
+        if upload.hd.is_none() && upload.levels <= 1 && w > 0 && h > 0 && w <= 1024 && h <= 1024
+            && upload.rgba.len() == (w * h * 4) as usize
+            && let Some((loaded, target, shown, second, input)) = self.painting_of(key)
+            && loaded.big.is_some()
+        {
+            let (width, height) = (w * sb4_hd::SCALE, h * sb4_hd::SCALE);
+            // Preserve neighbouring glyphs. Cards and solitary buttons
+            // overwrite the entire surface and need no enlarged background.
+            let mut large = match target {
+                Target::Sheet { .. } => Bitmap { width: w, height: h, rgba: std::mem::take(&mut upload.rgba) }.resized(width, height),
+                _ => Bitmap::new(width, height),
+            };
+            loaded.paint(target, shown, second, &input, width, height, &mut large.rgba);
+            upload.width = width;
+            upload.height = height;
+            upload.rgba = large.rgba;
+            return;
+        }
+        self.repaint(key, w, h, upload.levels, &mut upload.rgba);
+    }
+
     fn repaint(&self, key: u64, width: u32, height: u32, levels: u32, rgba: &mut [u8]) {
         let Some((loaded, target, prompts, second, input)) = self.painting_of(key) else { return };
         let mut offset = 0usize;
@@ -225,9 +252,10 @@ impl Replacements for PromptTextures {
 impl Loaded {
     fn read(game: &GameDir, pack: Option<&std::path::Path>) -> Option<Loaded> {
         let mut targets = HashMap::new();
-        let mut fonts: Option<(brfnt::BitmapFont, brfnt::BitmapFont)> = None;
-        // The picture font of every language the game has: each its own file, mostly the same
-        // sheets. The art is built from the first.
+        // Use the same font selection and cache key as setup and the launcher.
+        // Still register the targets in every language, and fall back to the
+        // first complete pair if this region has no default launcher font.
+        let mut fonts = sb4_formats::hd::with_pack(pack, || sb4_look::assets::prompt_fonts(game));
         for language in game.folders_in("LocalizeData") {
             let Some(archive) = open_archive(game, &format!("LocalizeData/{language}/LayoutData/Font.arc")) else { continue };
             let font_named = |word: &str| archive.with_extension("brfnt").into_iter().find(|f| f.name().to_ascii_lowercase().contains(word));
@@ -258,7 +286,7 @@ impl Loaded {
         }
         let (pictures, text) = fonts?;
         let small = Art::new(&pictures, &text, false)?;
-        let big = pack.and_then(|_| Art::new(&pictures, &text, true)).filter(|art| art.scale() > 1);
+        let big = Art::for_ui(&pictures, &text, game.files.parent()).filter(|art| art.scale() > 1);
 
         let picture = |archive: &str, name: &str| -> Option<(u64, sb4_formats::Image)> {
             let archive = open_archive(game, archive)?;
@@ -406,7 +434,21 @@ mod tests {
     const PUSH_RIGHT_CARD: u64 = 5;
     const STICK_CARD: u64 = 6;
 
+    #[test]
+    fn the_builder_keeps_every_layout_prompt_source() {
+        for (_, name, _, _) in BUTTONS {
+            assert!(sb4_hd::prompt_source(name), "{name}");
+        }
+        for (_, name, _, _) in CARDS {
+            assert!(sb4_hd::prompt_source(name), "{name}");
+        }
+    }
+
     fn textures(hd: bool) -> (PromptTextures, Bitmap) {
+        textures_with_sources(hd, hd)
+    }
+
+    fn textures_with_sources(hd: bool, large: bool) -> (PromptTextures, Bitmap) {
         let (pictures, text) = test_fonts(hd);
         let sheet = &pictures.sheets[0];
         let cells =
@@ -421,9 +463,26 @@ mod tests {
         targets.insert(PUSH_RIGHT_CARD, Target::Card { face: Face::Push(Action::StickRight), width: 64, paper, shade: 1.0 });
         targets.insert(STICK_CARD, Target::Card { face: Face::Wii(Wii::Stick), width: 64, paper, shade: 1.0 });
         let small = Art::new(&pictures, &text, false).unwrap();
-        let big = hd.then(|| Art::new(&pictures, &text, true).unwrap());
+        let big = large.then(|| Art::new(&pictures, &text, true).unwrap());
         let picture = Bitmap { width: sheet.width, height: sheet.height, rgba: sheet.rgba.clone() };
         (PromptTextures::of(Loaded { targets, small, big }), picture)
+    }
+
+    #[test]
+    fn controller_prompts_stay_large_without_a_pack_and_leave_pack_copies_alone() {
+        use sb4_gx::frame::{TextureUpload, HdCopy};
+        let (textures, _) = textures_with_sources(false, true);
+        textures.show(Prompts::KeyboardMouse, None, &InputSettings::default());
+        let mut upload = TextureUpload {
+            id: 1, width: 48, height: 48, levels: 1, painted_mips: Default::default(),
+            rgba: vec![0; 48 * 48 * 4], hd: Some(HdCopy::Built(BUTTON)), content: Some(BUTTON),
+        };
+        textures.paint_upload(BUTTON, &mut upload);
+        assert_eq!(upload.width, 48);
+        upload.hd = None;
+        textures.paint_upload(BUTTON, &mut upload);
+        assert_eq!((upload.width, upload.height, upload.rgba.len()), (192, 192, 192 * 192 * 4));
+        assert!(upload.rgba.iter().any(|&v| v != 0));
     }
 
     fn cell(picture: &Bitmap, glyph: &brfnt::Glyph, scale: u32) -> Bitmap {

@@ -772,18 +772,18 @@ const DLSS_GB: f64 = 0.8;
 /// What the HD texture pack adds: what is still to be made of it, the models that are not there
 /// and, until it is built, the pack builder's own build folder (see `sb4_hd::manage::takes`). A
 /// finished pack that this version's builder would make no differently adds nothing, and one that
-/// it only adds to (recipe 7's) little.
+/// it only adds to (recipes 7 and 8) little.
 fn pack_gb(root: &Path) -> f64 {
     use sb4_hd::manage;
     let there = manage::inspect(root);
     match (&there.finished, &there.partial) {
         (Some(finished), None) if finished.up_to_date() => 0.0,
-        (Some(finished), None) if finished.recipe == Some(manage::PACK_RECIPE - 1) => manage::takes(root, &there).room_gb - manage::PACK_ROOM_GB + PAINTED_GB,
+        (Some(finished), None) if matches!(finished.recipe, Some(7 | 8)) => manage::takes(root, &there).room_gb - manage::PACK_ROOM_GB + PAINTED_GB,
         _ => manage::takes(root, &there).room_gb,
     }
 }
 
-/// What recipe 8 adds to a pack of recipe 7, with a margin: the copies of the painted mip levels.
+/// Room for missing prompt sheets and, on recipe 7, the painted mip levels.
 const PAINTED_GB: f64 = 0.3;
 
 /// Whether the drive has room for this build, but not for its HD texture pack too: the pack is
@@ -1038,6 +1038,27 @@ fn put_back(programs: &Programs, region: Region, sources: Option<&str>) -> AnyRe
     Ok(true)
 }
 
+/// Build controller labels alongside the program without invoking the full
+/// pack builder. A failed cache write never prevents play or a later retry.
+pub(crate) fn with_prompts<T>(root: &Path, game: &Path, hd: bool, build: impl FnOnce() -> T) -> (T, Option<PathBuf>) {
+    std::thread::scope(|scope| {
+        let prompts = std::thread::Builder::new().name("controller-prompts".into())
+            .spawn_scoped(scope, || sb4_look::prompts::prepare(root, game, hd));
+        let result = build();
+        let cache = match prompts.and_then(|thread| thread.join().unwrap_or_else(|_| Err(std::io::Error::other("prompt preparation stopped")))) {
+            Ok(path) => {
+                println!("[prompts] HD controller labels ready in {}", path.display());
+                Some(path)
+            }
+            Err(e) => {
+                println!("[prompts] {e}. The launcher and game will prepare labels as needed.");
+                None
+            }
+        };
+        (result, cache)
+    })
+}
+
 /// `sb4 build --game-only`: the game's program for the version of the game that `game` holds, and
 /// nothing else of the build. What the launcher runs when the player picks game files of another
 /// version than the program was built for. One built before from the same sources is brought back
@@ -1052,6 +1073,7 @@ fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
     let steps = 1 + usize::from(APP_BUNDLE);
     if put_back(&programs, region, sources.as_deref())? {
         println!("\n==> [1/{steps}] The game for {}, built before from the same sources", region.name());
+        with_prompts(root, game, true, || ());
     } else {
         let steps = steps + 1;
         println!("\n==> [1/{steps}] Recompiling the game's code for {} (game/code)", region.name());
@@ -1060,7 +1082,9 @@ fn build_game_only(root: &Path, game: &Path) -> AnyResult<()> {
         programs.begin();
         let dir = root.join("game");
         before_building(&dir, "sb4-game");
-        run_cargo("game", "building the game", &dir, &dir, &["build".into(), "--release".into()], &game_jobs_env(cores()))?;
+        with_prompts(root, game, true, || {
+            run_cargo("game", "building the game", &dir, &dir, &["build".into(), "--release".into()], &game_jobs_env(cores()))
+        }).0?;
         built_in_place(&dir, "sb4-game")?;
         keep_program(root, region, sources.as_deref());
     }
@@ -1355,6 +1379,7 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
     // kits are fetched meanwhile too: their makers' programs, never kept in the repository, each
     // optional, so the game is built without one that cannot be fetched.
     heading("Building the launcher and the game (target/release, game/target/release)");
+    println!("[prompts] Preparing HD controller labels alongside the game");
     let t = Instant::now();
     let launcher_args: Vec<OsString> = vec![os("build"), os("--release"), os("-p"), os("sb4-launcher")];
     let game_dir = root.join("game");
@@ -1373,7 +1398,9 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         std::thread::scope(|scope| {
             let launcher = scope.spawn(|| run_tagged("launcher", "building the launcher", root, "cargo", &launcher_args, &launcher_env));
             let fetch = (!kits.is_empty()).then(|| scope.spawn(|| fetch_kits(root, &kits)));
-            code_built = if kept { Ok(()) } else { run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env) };
+            code_built = with_prompts(root, game, wanted.hd && !hd_failed, || {
+                if kept { Ok(()) } else { run_tagged("game", "building the game", &game_dir, "cargo", &game_args, &game_env) }
+            }).0;
             launcher_built = launcher.join().unwrap_or_else(|_| Err("building the launcher stopped unexpectedly".to_string().into()));
             if let Some(fetch) = fetch {
                 kits_failed = fetch.join().unwrap_or_default();
@@ -1392,8 +1419,10 @@ pub fn build(root: &Path, game: &Path, options: &Options) -> AnyResult<()> {
         }
     } else {
         launcher_built = run_cargo("launcher", "building the launcher", root, root, &launcher_args, &launcher_env);
-        if launcher_built.is_ok() && !kept {
-            code_built = run_cargo("game", "building the game", &game_dir, &game_dir, &game_args, &game_env);
+        if launcher_built.is_ok() {
+            code_built = with_prompts(root, game, wanted.hd && !hd_failed, || {
+                if kept { Ok(()) } else { run_cargo("game", "building the game", &game_dir, &game_dir, &game_args, &game_env) }
+            }).0;
         }
         kits_failed = fetch_kits(root, &kits);
     }

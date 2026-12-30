@@ -130,6 +130,15 @@ pub fn has_painted_copies(pack: &Path) -> bool {
     std::fs::read_to_string(pack.join(BUILD_NOTE)).is_ok_and(|text| text.lines().any(|line| line.trim() == PAINTED_NOTE))
 }
 
+/// Names as recorded by the texture scanner, including nested archives.
+pub fn prompt_source(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.contains(".brfnt") || (path.contains(".tpl") && [
+        "myiconabutton", "mypointerabutton", "mypointerbbutton",
+        "imspinguidance", "mytiltguidance", "imballguidance",
+    ].iter().any(|name| path.contains(name)))
+}
+
 /// Where the pack lives for a checkout: `<checkout>/hd/pack`.
 pub fn pack_dir_in_checkout(checkout: &Path) -> PathBuf {
     checkout.join("hd").join("pack")

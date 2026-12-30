@@ -5,6 +5,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+sb4-look = { path = "../../crates/look" }
 sb4-disc = { path = "../../crates/disc" }
 sb4-dol = { path = "../../crates/dol" }
 sb4-ppc = { path = "../../crates/ppc" }

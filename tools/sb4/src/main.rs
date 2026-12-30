@@ -466,7 +466,9 @@ fn run(raw: &[String]) -> AnyResult<()> {
             let model = args.flags.get("model").map(String::as_str);
             if command == "hd-pack" {
                 check_game_folder(&game)?;
-                build::hd_pack(&root, &game, model, args.flags.get("limit").map(String::as_str))
+                build::hd_pack(&root, &game, model, args.flags.get("limit").map(String::as_str))?;
+                build::with_prompts(&root, &game, true, || ());
+                Ok(())
             } else {
                 build::build(&root, &game, &build_options(&args)?)
             }

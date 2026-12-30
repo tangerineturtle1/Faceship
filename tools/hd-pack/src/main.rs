@@ -773,7 +773,7 @@ fn build(args: &[String]) -> Result<(), String> {
             && stamp == pack::stamp(&set)
             // no build that added to it was cut off
             && !pack::being_added_to(pack_dir)
-            && found.iter().all(|f| pack::done(pack_dir, f.key) || !needs_file(f))
+            && found.iter().all(|f| pack::done(pack_dir, f) || !needs_file(f))
             // and nothing made another way than the review's list asks now
             && pack::changed(&found, pack_dir, &pack::asked(&found, &reviewed::action)).is_empty()
         {
@@ -922,7 +922,7 @@ fn maps_command(args: &[String]) -> Result<(), String> {
 /// Whether a texture gets a file in the pack or a marker that it is left as it is (the rest
 /// are of one colour).
 fn needs_file(f: &scan::Found) -> bool {
-    pack::worth_upscaling(&f.texture, &upscale::decode_level(&f.texture, 0))
+    f.prompt_source() || pack::worth_upscaling(&f.texture, &upscale::decode_level(&f.texture, 0))
 }
 
 /// `missing`: how many textures of the game's files the pack in `--pack` (default `hd/pack`) has

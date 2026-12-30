@@ -455,6 +455,11 @@ pub trait Replacements: Send + Sync {
     /// Repaints the texture: `rgba` holds its `levels` mip levels back to back, the first
     /// `width` by `height`. It may be the game's own or the HD pack's larger copy of it.
     fn repaint(&self, key: u64, width: u32, height: u32, levels: u32, rgba: &mut [u8]);
+    /// A prompt can have a larger upload even when no HD pack is selected.
+    /// The original texture key, dump, and guest dimensions stay unchanged.
+    fn paint_upload(&self, key: u64, upload: &mut TextureUpload) {
+        self.repaint(key, upload.width, upload.height, upload.levels, &mut upload.rgba);
+    }
 }
 
 struct Entry {
@@ -572,11 +577,12 @@ fn decode_upload(
     content: Option<u64>,
     repaint: Option<(&dyn Replacements, u64)>,
 ) -> TextureUpload {
-    let (mut rgba, painted_mips) = decode_levels(key, data, palette);
+    let (rgba, painted_mips) = decode_levels(key, data, palette);
+    let mut upload = TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd, content };
     if let Some((replacements, content)) = repaint {
-        replacements.repaint(content, key.width, key.height, key.levels, &mut rgba);
+        replacements.paint_upload(content, &mut upload);
     }
-    TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd, content }
+    upload
 }
 
 type TextureLog = Option<std::sync::Mutex<(std::fs::File, HashSet<(u64, u32, bool)>)>>;
@@ -799,7 +805,7 @@ impl TextureCache {
         self.next_id += 1;
         let id = self.next_id;
         let hash = checked_hash.unwrap_or_else(|| hash_bytes(data, hash_bytes(palette, 0)));
-        let (mut rgba, painted_mips) = decode_levels(&key, data, palette);
+        let (rgba, painted_mips) = decode_levels(&key, data, palette);
         let content = self.content_key(&key, data);
         log_texture(&key, content, copies != Copies::None, data);
         // Mip levels painted to change with distance are picked as the console picks them; a
@@ -834,14 +840,16 @@ impl TextureCache {
         // texture with painted levels, the one the built pack knows it by is its painted copy's.)
         let known_as = if painted_mips.any() { built } else { content };
         let hd_copy = community.map(|file| HdCopy::Community { file, content: known_as, fall_back: true }).or(built.map(HdCopy::Built));
-        let repainted = content.zip(replacements.as_deref()).filter(|(k, r)| r.replaces(*k)).is_some_and(|(k, r)| {
-            r.repaint(k, key.width, key.height, key.levels, &mut rgba);
-            true
-        });
         let (variant, hd) = copies.pick(hd_copy);
         let mut ids = [None; 3];
         ids[variant] = Some(id);
-        uploads.push(TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd, content });
+        let mut upload = TextureUpload { id, width: key.width, height: key.height, levels: key.levels, painted_mips, rgba, hd, content };
+        let repaint = content.zip(replacements.as_deref()).filter(|(k, r)| r.replaces(*k));
+        if let Some((k, r)) = repaint {
+            r.paint_upload(k, &mut upload);
+        }
+        let repainted = repaint.is_some();
+        uploads.push(upload);
         self.entries.insert(key, Entry { hash, ids, hd: hd_copy, content, repainted, generation, checked: frame, used: frame });
         id
     }

@@ -48,6 +48,8 @@ Two things go on the device:
 - one zip made from your own copy of the game, on a computer: the game's program, its files and, if
   you like, the HD texture pack.
 
+The private bundle made by `sb4 android` includes HD controller prompts even with the full HD texture pack off. The shared APK contains no prompt cache or game files.
+
 The app does not update itself: install a newer one over it, and your saves, settings and mods stay.
 Uninstalling it deletes them, since they are in the app's own folder. Its ID is `io.github.tangerineturtle1.faceship`;
 Brian Jr's own app has another, so the two go side by side and share nothing.

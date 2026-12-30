@@ -253,6 +253,7 @@ pub struct ThemeAssets {
     pub title_font: Option<BitmapFont>,
     /// The game's font of button and item pictures (A and B buttons, stars, coins).
     pub icon_font: Option<BitmapFont>,
+    pub prompt_root: Option<std::path::PathBuf>,
     pub logo: Option<Logo>,
     /// Backdrop layers, back to front.
     pub backdrop: Vec<BackdropLayer>,
@@ -1301,6 +1302,7 @@ fn in_use(game: &GameDir, chosen: &FontEntry) -> BitmapFont {
 /// The fonts the launcher letters with: its text, its titles, and the game's button pictures.
 fn load_fonts(game: &GameDir, overrides: &ThemeOverrides, assets: &mut ThemeAssets) {
     let fonts = plain_fonts(game);
+    assets.prompt_root = game.files.parent().map(Path::to_owned);
     assets.icon_font = fonts
         .iter()
         .find(|f| f.font.name.to_ascii_lowercase().contains("picture"))
@@ -1347,8 +1349,7 @@ pub fn prompt_fonts(game: &GameDir) -> Option<(BitmapFont, BitmapFont)> {
 }
 
 /// Writes every button prompt picture as one sheet (see [`crate::prompts::sheet`]) under the
-/// default bindings: `prompts-1x.png` from the game's own art and, when the HD texture pack in
-/// use has copies of both fonts, `prompts-4x.png` from those.
+/// default bindings. The 4× version uses the pack's font sheets where available.
 pub fn dump_prompts(game: &GameDir, out_dir: &Path) -> std::io::Result<usize> {
     std::fs::create_dir_all(out_dir)?;
     let Some((pictures, text)) = prompt_fonts(game) else {
