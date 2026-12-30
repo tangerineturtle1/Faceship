@@ -1672,7 +1672,9 @@ impl Tracer {
                 .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
                 .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE);
             unsafe {
-                gpu.device.cmd_fill_buffer(cmd, gathered.buffer, 0, vk::WHOLE_SIZE, 0);
+                // Reset active emitters and the giver count. Indices past the count
+                // are written by the gather shader before they are consumed.
+                gpu.device.cmd_fill_buffer(cmd, gathered.buffer, 0, draws * EMITS_SIZE + 4, 0);
                 gpu.device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[filled]));
             }
         }
@@ -2302,58 +2304,49 @@ impl Tracer {
         let between = options.between && !options.denoise;
         let history = t.history.as_ref().filter(|_| options.denoise || between);
         let denoise = options.denoise && history.is_some();
-        let mut passes: Vec<Option<(Vec<&Image>, Vec<&Image>)>> = Vec::new();
-        let mut denoised = None;
-        match history {
-            Some(h) => {
-                passes.push(Some((
-                    vec![&t.direct, &t.around, &t.specular, guide, &t.guide[last], &h.light[last][0], &h.light[last][1], &h.lights[last], &t.motion, &h.moments[last]],
-                    vec![&h.filter[0][0], &h.filter[0][1], &h.lights[this], &h.moments[this]],
-                )));
-                for step in 0..FILTER_STEPS {
-                    let (from, to) = (&h.filter[step % 2], &h.filter[1 - step % 2]);
-                    passes.push(Some((vec![&from[0], &from[1], guide, &h.moments[this]], vec![&to[0], &to[1], &h.light[this][0], &h.light[this][1]])));
-                }
-                let smoothed = &h.filter[FILTER_STEPS % 2];
-                denoised = Some([&h.lights[this], &smoothed[0], &smoothed[1]]);
+        // Each pass has a fixed set of bindings. Keep the descriptors on the
+        // stack until update_descriptor_sets has consumed all the slices.
+        let info = |read: &[&Image], written: &[&Image]| {
+            std::array::from_fn(|i| {
+                let image = if i < DENOISE_READ {
+                    read.get(i).copied().unwrap_or(guide)
+                } else {
+                    written.get(i - DENOISE_READ).copied().unwrap_or(&t.motion)
+                };
+                vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: image.view, image_layout: vk::ImageLayout::GENERAL }
+            })
+        };
+        let mut infos: [Option<[vk::DescriptorImageInfo; DENOISE_IMAGES]>; DENOISE_SETS] = [None; DENOISE_SETS];
+        let denoised = history.map(|h| {
+            infos[0] = Some(info(
+                &[&t.direct, &t.around, &t.specular, guide, &t.guide[last], &h.light[last][0], &h.light[last][1], &h.lights[last], &t.motion, &h.moments[last]],
+                &[&h.filter[0][0], &h.filter[0][1], &h.lights[this], &h.moments[this]],
+            ));
+            for step in 0..FILTER_STEPS {
+                let (from, to) = (&h.filter[step % 2], &h.filter[1 - step % 2]);
+                infos[step + 1] = Some(info(&[&from[0], &from[1], guide, &h.moments[this]], &[&to[0], &to[1], &h.light[this][0], &h.light[this][1]]));
             }
-            None => passes.extend((0..=FILTER_STEPS).map(|_| None)),
-        }
-        let [lights, around, specular] = denoised.filter(|_| denoise).unwrap_or([&t.direct, &t.around, &t.specular]);
-        passes.push(Some((vec![lights, around, specular, guide, &t.shade, &t.highlight], vec![&t.shown[0], &t.shown[1]])));
-        // (And denoised, for the pictures between, where it is shown as traced: see
-        // `Options::between`.)
-        passes.push(match (denoised, &t.between) {
-            (Some(denoised), Some(pictures)) if between => Some((vec![denoised[0], denoised[1], denoised[2], guide, &t.shade, &t.highlight], vec![&pictures[0], &pictures[1]])),
-            _ => None,
+            let smoothed = &h.filter[FILTER_STEPS % 2];
+            [&h.lights[this], &smoothed[0], &smoothed[1]]
         });
-        let between = passes.last().is_some_and(Option::is_some);
-        // (Every binding holds a picture: one a pass has no use for, any that it reads already, or
-        // one that it neither reads nor writes.)
-        let infos: Vec<Option<Vec<vk::DescriptorImageInfo>>> = passes
-            .iter()
-            .map(|pass| {
-                let (read, written) = pass.as_ref()?;
-                let info = |i: &Image| vk::DescriptorImageInfo { sampler: vk::Sampler::null(), image_view: i.view, image_layout: vk::ImageLayout::GENERAL };
-                let filled = |images: &[&Image], n: usize, rest: &Image| (0..n).map(|i| info(images.get(i).copied().unwrap_or(rest))).collect::<Vec<_>>();
-                let mut all = filled(read, DENOISE_READ, guide);
-                // (The last pass writes to two of the four: the others hold the picture of where
-                // each surface was, which it has no use for.)
-                all.extend(filled(written, DENOISE_IMAGES - DENOISE_READ, &t.motion));
-                Some(all)
-            })
-            .collect();
-        let writes: Vec<vk::WriteDescriptorSet> = infos
-            .iter()
-            .zip(&self.denoise_sets[f])
-            .filter_map(|(infos, &set)| Some((infos.as_ref()?, set)))
-            .flat_map(|(infos, set)| {
-                [(0, DENOISE_READ, vk::DescriptorType::SAMPLED_IMAGE), (DENOISE_READ, DENOISE_IMAGES, vk::DescriptorType::STORAGE_IMAGE)].map(|(from, to, ty)| {
-                    vk::WriteDescriptorSet::default().dst_set(set).dst_binding(from as u32).descriptor_type(ty).image_info(&infos[from..to])
-                })
-            })
-            .collect();
-        unsafe { d.update_descriptor_sets(&writes, &[]) };
+        let [lights, around, specular] = denoised.filter(|_| denoise).unwrap_or([&t.direct, &t.around, &t.specular]);
+        infos[FILTER_STEPS + 1] = Some(info(&[lights, around, specular, guide, &t.shade, &t.highlight], &[&t.shown[0], &t.shown[1]]));
+        if let (Some([lights, around, specular]), Some(pictures)) = (denoised, &t.between)
+            && between
+        {
+            infos[FILTER_STEPS + 2] = Some(info(&[lights, around, specular, guide, &t.shade, &t.highlight], &[&pictures[0], &pictures[1]]));
+        }
+        let between = infos[FILTER_STEPS + 2].is_some();
+        let mut writes = [vk::WriteDescriptorSet::default(); DENOISE_SETS * 2];
+        let mut count = 0;
+        for (images, &set) in infos.iter().zip(&self.denoise_sets[f]) {
+            let Some(images) = images else { continue };
+            for (from, to, ty) in [(0, DENOISE_READ, vk::DescriptorType::SAMPLED_IMAGE), (DENOISE_READ, DENOISE_IMAGES, vk::DescriptorType::STORAGE_IMAGE)] {
+                writes[count] = vk::WriteDescriptorSet::default().dst_set(set).dst_binding(from as u32).descriptor_type(ty).image_info(&images[from..to]);
+                count += 1;
+            }
+        }
+        unsafe { d.update_descriptor_sets(&writes[..count], &[]) };
 
         let mut flags = 0;
         if !self.last || !scene.continued {

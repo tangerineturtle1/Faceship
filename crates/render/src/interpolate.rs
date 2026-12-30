@@ -926,14 +926,16 @@ impl View {
         }
         // Of the movements seen, the one most things share; of those, the one of most draws.
         let mut found = Vec::new();
+        let mut things = HashSet::default();
         for (n, s) in samples.iter().enumerate() {
             // Whatever is like one already tried has as many like it.
             if samples[..n].iter().any(|t| t.2 == s.2 && t.0.agrees(&s.0)) {
                 continue;
             }
             let agreeing = samples.iter().filter(|t| t.2 == s.2 && s.0.agrees(&t.0));
-            let things: HashSet<_> = agreeing.clone().map(|t| t.3).collect();
-            found.push(((things.len(), agreeing.count()), s));
+            things.clear();
+            let draws = agreeing.inspect(|t| { things.insert(t.3); }).count();
+            found.push(((things.len(), draws), s));
         }
         // (A stable sort: of as many votes, the first.)
         found.sort_by_key(|(votes, _)| std::cmp::Reverse(*votes));
@@ -974,18 +976,20 @@ impl View {
         // What turns so may still slide along. The world is many things, of a few parts each:
         // neither one thing of many parts (a character) nor some of one part (coins) is.
         let mut best: Option<(usize, &Sample)> = None;
+        let mut distinct = HashSet::default();
         for (n, s) in still.iter().enumerate() {
             // Whatever is like one already tried has as many like it.
             if still[..n].iter().any(|t| t.2 == s.2 && t.0.agrees(&s.0)) {
                 continue;
             }
             let agreeing = still.iter().filter(|t| t.2 == s.2 && s.0.agrees(&t.0));
-            let draws = agreeing.clone().count();
+            distinct.clear();
+            let draws = agreeing.inspect(|t| { distinct.insert(t.3); }).count();
             // A turn is seldom shared by chance; not turning is.
             if !turning && draws < CAMERA_MIN_AGREEING {
                 continue;
             }
-            let things = agreeing.map(|t| t.3).collect::<HashSet<_>>().len();
+            let things = distinct.len();
             let votes = things + draws.min(3 * things);
             if best.is_none_or(|(most, _)| votes > most) {
                 best = Some((votes, s));

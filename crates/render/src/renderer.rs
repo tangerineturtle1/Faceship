@@ -2310,15 +2310,17 @@ struct Remembering<'a> {
     blend: &'a dyn Blend,
     /// (the word's place + 1, the word); 0 for nothing yet. Mapped by the place alone: a word
     /// worked out later in the picture takes the place of one that shares its slot.
-    words: std::cell::RefCell<Box<[(u32, u32); REMEMBERED]>>,
+    words: std::cell::RefCell<&'a mut WordTable>,
+    valid: [std::cell::Cell<u64>; REMEMBERED / 64],
 }
 
 /// How many words a [`Remembering`] keeps.
 const REMEMBERED: usize = 2048;
+type WordTable = [(u32, u32); REMEMBERED];
 
 impl<'a> Remembering<'a> {
-    fn new(blend: &'a dyn Blend) -> Self {
-        Remembering { blend, words: std::cell::RefCell::new(Box::new([(0, 0); REMEMBERED])) }
+    fn new(blend: &'a dyn Blend, table: &'a mut WordTable) -> Self {
+        Remembering { blend, words: table.into(), valid: std::array::from_fn(|_| std::cell::Cell::new(0)) }
     }
 }
 
@@ -2343,11 +2345,14 @@ impl Blend for Remembering<'_> {
         let Some(tag) = u32::try_from(at).ok().and_then(|at| at.checked_add(1)) else { return self.blend.word(at) };
         let slot = (at ^ at >> 11) & (REMEMBERED - 1);
         let mut words = self.words.borrow_mut();
-        if words[slot].0 == tag {
+        let valid = &self.valid[slot / 64];
+        let mask = 1u64 << (slot % 64);
+        if valid.get() & mask != 0 && words[slot].0 == tag {
             return Some(words[slot].1);
         }
         let word = self.blend.word(at)?;
         words[slot] = (tag, word);
+        valid.set(valid.get() | mask);
         Some(word)
     }
 }
@@ -2795,12 +2800,15 @@ pub struct Renderer {
     /// How the draws of the game frame last found a scene in were lit (its number and its
     /// commands' count, and `trace_scene`'s answer): the pictures after that one, which are not
     /// traced, are lit the same way and do not find the scene again.
-    traced_kept: Option<((u64, usize), Vec<Traced>)>,
+    traced_kept: Option<((u64, usize), Arc<Vec<Traced>>)>,
     /// What each set of textures a draw binds shows (see [`Renderer::units`]): worked out once
     /// until something it goes by changes (a picture begins, a copy of the framebuffer is made,
     /// the textures' bias is not the one they were worked out with).
     units_cache: FastMap<([TextureBinding; 8], u8, bool), Units>,
     units_bias: u32,
+    // Taken for one render pass. Only the small validity bitmap starts empty each time.
+    blend_words: Option<Box<WordTable>>,
+    ready_fences: Option<[vk::Fence; 2]>,
     /// The last picture upscaled had the settings menu over it: frame generation made nothing
     /// from it (see `upscale_picture`).
     generation_paused: bool,
@@ -3002,6 +3010,9 @@ pub struct Renderer {
     /// The kinds of the last game frame's commands ([`Renderer::hud_kinds`]), by its number:
     /// the pictures drawn between it and the one before are of the same draws.
     hud_kept: (u64, Vec<u8>),
+    /// Whether the cached marks have been scanned, and their structural split.
+    /// Peeks, render extent and image availability still vary per picture.
+    hud_split: std::cell::OnceCell<Option<Split>>,
     /// With an upscaler, where the interface is drawn while it is drawn over the upscaled picture
     /// (see [`Split`]); none while the picture itself is.
     ui_target: Option<UiTarget>,
@@ -4466,6 +4477,8 @@ impl Renderer {
             traced_kept: None,
             units_cache: FastMap::default(),
             units_bias: 0,
+            blend_words: None,
+            ready_fences: None,
             generation_paused: false,
             metadata_due: None,
             trace_cut: true,
@@ -4565,6 +4578,7 @@ impl Renderer {
             no_cover,
             hud_now: 0,
             hud_kept: (0, Vec::new()),
+            hud_split: std::cell::OnceCell::new(),
             ui_target: None,
             ui_depth: None,
             ui_pictures: (0..FRAMES_IN_FLIGHT).map(|_| None).collect(),
@@ -4861,6 +4875,8 @@ impl Renderer {
         } else if frame.number != 0 && self.hud_kept.0 == frame.number && self.hud_kept.1.len() == frame.commands.len() {
             std::mem::take(&mut self.hud_kept.1)
         } else {
+            self.hud_kept.0 = 0;
+            self.hud_split.take();
             self.hud_kinds(frame, blocks, blended)
         }
     }
@@ -4904,8 +4920,15 @@ impl Renderer {
             return None;
         }
         let extent = self.picture_extent()?;
-        let at: Vec<usize> = peeks.iter().map(|peek| peek.at as usize).collect();
-        let split = split_run(&interface_parts(frame, hud), &at, plain)?;
+        if !plain {
+            return None;
+        }
+        // A single game frame typically supplies many interpolated pictures.
+        // The marks and draw commands alone determine the candidate split.
+        let split = (*self.hud_split.get_or_init(|| split_run(&interface_parts(frame, hud), &[], true)))?;
+        if peeks.iter().any(|peek| peek.at as usize > split.first) {
+            return None;
+        }
         // (The marks of the interface, in a buffer made for the sizes there were: HDR.)
         if !self.cover.is_empty() && self.cover_words < cover_words(extent) {
             return None;
@@ -5155,7 +5178,8 @@ impl Renderer {
     /// picture with no world at all, such as a title card, is all interface.)
     fn hud_kinds(&self, frame: &Frame, blocks: Option<&[Blocks]>, blended: Option<&dyn Blend>) -> Vec<u8> {
         if !self.cover_wanted() && !self.split_wanted() {
-            return vec![0; frame.commands.len()];
+            // Existing coverage images still need clearing on a mode switch.
+            return if self.cover.is_empty() { Vec::new() } else { vec![0; frame.commands.len()] };
         }
         self.interface_kinds(frame, blocks, blended)
     }
@@ -6835,12 +6859,16 @@ impl Renderer {
     /// takes. Where there is room for three pictures and they are not shown at their turns by the
     /// presenter (no path tracing, vsync), with the one after it too: three were made then as well, and
     /// on a card that was the limit each was shown a whole picture's time later for nothing.
-    fn wait_for_slot(&self, f: usize) -> std::result::Result<(), vk::Result> {
+    fn slot_fences(&self, f: usize) -> [vk::Fence; 2] {
         let apart = self.apart.is_some() && self.swapchain.as_ref().is_some_and(|sc| sc.apart);
         let next = &self.frames[(f + 1) % self.in_flight];
-        let both = [self.frames[f].fence, next.fence];
-        let fences = if self.in_flight > FEWER_IN_FLIGHT && !apart && next.submitted { &both[..] } else { &both[..1] };
-        unsafe { self.gpu.device.wait_for_fences(fences, true, u64::MAX) }
+        let second = self.in_flight > FEWER_IN_FLIGHT && !apart && next.submitted;
+        [self.frames[f].fence, if second { next.fence } else { vk::Fence::null() }]
+    }
+
+    fn wait_for_slot(&self, fences: &[vk::Fence; 2]) -> std::result::Result<(), vk::Result> {
+        let n = if fences[1] == vk::Fence::null() { 1 } else { 2 };
+        unsafe { self.gpu.device.wait_for_fences(&fences[..n], true, u64::MAX) }
     }
 
     /// What the smallest staging buffer in use holds, in bytes. (Of the places in use: one that never is
@@ -6857,7 +6885,8 @@ impl Renderer {
         let waiting = Instant::now();
         self.turn_to(Stage::Card);
         // (What goes wrong here does again as the picture is drawn, and is told then.)
-        let _ = self.wait_for_slot(self.current);
+        let fences = self.slot_fences(self.current);
+        self.ready_fences = self.wait_for_slot(&fences).ok().map(|_| fences);
         self.turn_to(Stage::Waiting);
         // (Once for each picture shown: one that was not drawn after all leaves its sleep to the next.)
         if !self.slept_for_place && !self.unseen && self.swapchain.is_some() {
@@ -6985,15 +7014,16 @@ impl Renderer {
     }
 
     fn render_pass(&mut self, frame: &Frame, blended: Option<&dyn Blend>, show: bool, pass: Pass) -> Result<()> {
-        let result = self.render_pass_now(frame, blended, show, pass);
+        let mut words = self.blend_words.take();
+        let remembered = blended.map(|b| Remembering::new(b, words.get_or_insert_with(|| Box::new([(0, 0); REMEMBERED]))));
+        let result = self.render_pass_now(frame, remembered.as_ref().map(|r| r as &dyn Blend), show, pass);
+        self.blend_words = words;
         self.turn_to(Stage::Waiting);
         result
     }
 
     fn render_pass_now(&mut self, frame: &Frame, blended: Option<&dyn Blend>, show: bool, pass: Pass) -> Result<()> {
         self.units_cache.clear();
-        let remembered = blended.map(Remembering::new);
-        let blended: Option<&dyn Blend> = remembered.as_ref().map(|r| r as &dyn Blend);
         // (For the frame log, the picture begins with the wait for its place.)
         let waited_before = std::mem::take(&mut self.waited_for_place);
         let entered = Instant::now();
@@ -7048,7 +7078,12 @@ impl Renderer {
         };
         let waiting = Instant::now();
         self.turn_to(Stage::Card);
-        self.wait_for_slot(f).map_err(vk_err("wait for frame"))?;
+        // The only reset is immediately below. Consume a successful pre-wait
+        // once, and only if the complete fence list (including pacing) agrees.
+        let fences = self.slot_fences(f);
+        if self.ready_fences.take() != Some(fences) {
+            self.wait_for_slot(&fences).map_err(vk_err("wait for frame"))?;
+        }
         unsafe { d.reset_fences(&[self.frames[f].fence]) }.map_err(vk_err("reset fence"))?;
         self.frames[f].submitted = false;
         self.turn_to(Stage::Recording);
@@ -7518,7 +7553,8 @@ impl Renderer {
         self.frames[f].between = between || !show || lit_again;
         // Path tracing: the scene's light, traced before its surfaces are drawn lit by it (no scene
         // is kept while it is: see the key).
-        let traced = if game { self.trace_frame(cmd, f, frame, blocks, blended, motion_before.as_deref(), (show || dump_this) && !between && !lit_again) } else { Vec::new() };
+        let trace_data = if game { self.trace_frame(cmd, f, frame, blocks, blended, motion_before.as_deref(), (show || dump_this) && !between && !lit_again) } else { None };
+        let traced = trace_data.as_deref().map_or(&[][..], Vec::as_slice);
         mark("traced", None);
         // Whether the render target is being drawn on (a render pass is open).
         let mut open = !again;
@@ -7824,7 +7860,7 @@ impl Renderer {
                             Some((shown, _)) => {
                                 // (Whether the scene is kept for this picture, or was just recorded to be.)
                                 let keep = key.is_some() && self.frames[f].kept.as_ref().is_some_and(|kept| Some(kept.key) == key);
-                                if let Some((image, rect, tag)) = self.draw_over(cmd, f, shown, *source, split, frame, &hud, blocks, blended, &traced, keep)? {
+                                if let Some((image, rect, tag)) = self.draw_over(cmd, f, shown, *source, split, frame, &hud, blocks, blended, traced, keep)? {
                                     (upscaled, over) = (Some((image, rect)), true);
                                     cover.rect = rect;
                                     cover.stride = cover_stride(rect.extent);
@@ -7833,7 +7869,7 @@ impl Renderer {
                                 }
                             }
                             None if picture == self.efb_color.image => {
-                                self.draw_on_efb(cmd, f, frame, split, &hud, blocks, blended, &traced, motion_before.as_deref())?;
+                                self.draw_on_efb(cmd, f, frame, split, &hud, blocks, blended, traced, motion_before.as_deref())?;
                                 cover.tag = self.cover_tag;
                             }
                             // (The upscaler gave no picture, and what is shown is not the render
@@ -9776,7 +9812,7 @@ impl Renderer {
         blended: Option<&dyn Blend>,
         before: Option<&[Blocks]>,
         seen: bool,
-    ) -> Vec<Traced> {
+    ) -> Option<Arc<Vec<Traced>>> {
         self.traced_views = None;
         self.light_before = false;
         self.traced_for_reconstruction = false;
@@ -9791,7 +9827,7 @@ impl Renderer {
                     tracer.release(&self.gpu, &mut self.alloc);
                 }
             }
-            return Vec::new();
+            return None;
         }
         self.untraced = 0;
         // Denoised by DLSS Ray Reconstruction as it upscales, where it is on and can, else by the
@@ -9813,7 +9849,7 @@ impl Renderer {
         }
         // Development aid (`SB4_PT_LOG`): where pictures stop being traced, and are again.
         static TRACED: AtomicBool = AtomicBool::new(false);
-        if std::env::var_os("SB4_PT_LOG").is_some() && TRACED.swap(self.traced_views.is_some(), Ordering::Relaxed) != self.traced_views.is_some() {
+        if log_on() && TRACED.swap(self.traced_views.is_some(), Ordering::Relaxed) != self.traced_views.is_some() {
             eprintln!("[trace] frame {}: {}", frame.number, if self.traced_views.is_some() { "traced from here on" } else { "not traced from here on" });
         }
         traced
@@ -9844,7 +9880,7 @@ impl Renderer {
         before: Option<&[Blocks]>,
         seen: bool,
         reconstruct: bool,
-    ) -> Vec<Traced> {
+    ) -> Option<Arc<Vec<Traced>>> {
         if self.tracer.is_none() {
             let cache = self.tracer_cache();
             match trace::Tracer::new(&self.gpu, cache) {
@@ -9852,18 +9888,18 @@ impl Renderer {
                 Err(e) => {
                     eprintln!("[render] path tracing is off: {e}");
                     self.trace_broken = true;
-                    return Vec::new();
+                    return None;
                 }
             }
         }
         // (Drawn as ever till the tracer's pipelines are compiled.)
         match self.tracer.as_mut().map(trace::Tracer::ready) {
             Some(Ok(true)) => {}
-            Some(Ok(false)) | None => return Vec::new(),
+            Some(Ok(false)) | None => return None,
             Some(Err(e)) => {
                 eprintln!("[render] path tracing is off: {e}");
                 self.trace_broken = true;
-                return Vec::new();
+                return None;
             }
         }
         // A picture that is not traced and comes after one of the same game frame is lit the same
@@ -9881,10 +9917,11 @@ impl Renderer {
             self.light_drawn_again = true;
             self.traced_views = Some(views);
             self.light_before = before.is_some();
-            return self.traced_kept.as_ref().map(|(_, traced)| traced.clone()).unwrap_or_default();
+            return self.traced_kept.as_ref().map(|(_, traced)| traced.clone());
         }
         match self.find_scene(f, frame, blocks, blended, before) {
             Ok(Some((scene, traced))) => {
+                let traced = Arc::new(traced);
                 self.traced_kept = (frame.number != 0).then(|| ((frame.number, frame.commands.len()), traced.clone()));
                 // Development aids, read once: `SB4_PT_DEBUG` (what to show instead of the light),
                 // `SB4_PT_FLIP=0`, `SB4_PT_LIGHT` and `SB4_PT_SKY` (gains), `SB4_PT_DENOISE=0`,
@@ -9920,7 +9957,7 @@ impl Renderer {
                     between: std::mem::take(&mut self.light_drawn_again) && reconstruct,
                 };
                 let extent = self.efb_extent();
-                let Some(tracer) = self.tracer.as_mut() else { return Vec::new() };
+                let tracer = self.tracer.as_mut()?;
                 // A picture drawn for its copies alone, which the next one shown may read (the
                 // game's frame, where the pictures between two are shown), is lit by the last light
                 // traced: another of its own cost as much as one shown, and the light gathered over
@@ -9932,7 +9969,7 @@ impl Renderer {
                     self.light_drawn_again = true;
                     self.traced_views = Some(views);
                     self.light_before = before.is_some();
-                    return traced;
+                    return Some(traced);
                 }
                 match tracer.record(&self.gpu, &mut self.alloc, cmd, f, &scene, extent, options) {
                     Ok(()) => {
@@ -9949,11 +9986,11 @@ impl Renderer {
                             // (Its cost is a traced picture's.)
                             self.frames[f].between = false;
                         }
-                        traced
+                        Some(traced)
                     }
                     Err(e) => {
                         self.trace_fails(&e);
-                        Vec::new()
+                        None
                     }
                 }
             }
@@ -9962,12 +9999,12 @@ impl Renderer {
                 if let Some(tracer) = &mut self.tracer {
                     tracer.forget();
                 }
-                Vec::new()
+                None
             }
             Err(e) => {
                 eprintln!("[render] path tracing is off: {e}");
                 self.trace_broken = true;
-                Vec::new()
+                None
             }
         }
     }
@@ -10163,9 +10200,11 @@ impl Renderer {
             let glow = blend_on && s.blend >> 11 & 1 == 0 && matches!((s.blend >> 8 & 7, s.blend >> 5 & 7), (4, 1) | (1, 1)) && s.depth & 1 != 0;
             if ((blend_on && !(over && s.depth >> 4 & 1 != 0)) || logic_on) && !see_through && !glow {
                 left[1] += 1;
-                match left_blends.iter_mut().find(|b| b.0 == (s.blend, s.depth)) {
-                    Some(b) => b.1 += 1,
-                    None => left_blends.push(((s.blend, s.depth), 1)),
+                if log_on() {
+                    match left_blends.iter_mut().find(|b| b.0 == (s.blend, s.depth)) {
+                        Some(b) => b.1 += 1,
+                        None => left_blends.push(((s.blend, s.depth), 1)),
+                    }
                 }
                 continue;
             }
@@ -10187,7 +10226,9 @@ impl Renderer {
                 reflect_only.push(i);
             } else if copy {
                 left[3] += 1;
-                left_copies.push(i);
+                if log_on() && left_copies.len() < 8 {
+                    left_copies.push(i);
+                }
                 continue;
             }
             let xf = |at: u32| xf_word(&b, consts, blended, at);
@@ -10260,7 +10301,7 @@ impl Renderer {
         // What the pack says each texture's surface is made of, where the surfaces are lit by it.
         let materials = self.settings.materials.as_ref().filter(|_| self.map_loader.is_some()).map(|(_, list)| list.clone());
         // The slots of a set of textures' views and samplers (the same wherever it comes again).
-        let mut slots_of: FastMap<([TextureBinding; 8], u8), [u32; 8]> = FastMap::default();
+        let mut slots_of: FastMap<([TextureBinding; 8], u8), ([u32; 8], u32)> = FastMap::default();
         for &(i, part, _, lit, tested) in found.iter().filter(|x| x.2 == main) {
             let Command::Draw(draw) = &frame.commands[i] else { continue };
             let (vertex_buffer, index_buffer, first_vertex, first_index) = if draw.geometry == 0 {
@@ -10278,10 +10319,10 @@ impl Renderer {
             };
             let b = blocks.and_then(|b| b.get(i)).copied().unwrap_or(draw.blocks);
             let data = if self.settings.texture_filter == TextureFilter::Game { 0 } else { data_units(draw, &b, consts) };
-            let units = self.units(draw, data, false)?;
-            let slots = match slots_of.get(&(draw.textures, data)) {
+            let (slots, native_lod) = match slots_of.get(&(draw.textures, data)) {
                 Some(&slots) => slots,
                 None => {
+                    let units = self.units(draw, data, false)?;
                     let mut slots = [0u32; 8];
                     for (u, slot) in slots.iter_mut().enumerate() {
                         let next = views.len() as u32;
@@ -10304,8 +10345,9 @@ impl Renderer {
                         });
                         *slot = tex | smp << 16;
                     }
-                    slots_of.insert((draw.textures, data), slots);
-                    slots
+                    let binding = (slots, units.native_lod);
+                    slots_of.insert((draw.textures, data), binding);
+                    binding
                 }
             };
             // What its surface is made of beside its colour, where the pack says (see
@@ -10367,7 +10409,7 @@ impl Renderer {
             }
             let mut record_blocks = Blocks {
                 x_scale: across.to_bits(),
-                native_lod: units.native_lod | blended_by_alpha(&draw.state, draw.six_bits) << 17 | self.upscale_take_back() << 24,
+                native_lod: native_lod | blended_by_alpha(&draw.state, draw.six_bits) << 17 | self.upscale_take_back() << 24,
                 native_x: native_x.max(1.0).to_bits(),
                 native_y: down.max(1.0).to_bits(),
                 samples: 1,
@@ -10586,7 +10628,7 @@ impl Renderer {
         // Development aid (`SB4_PT_LOG`): the volumes that are not taken for shadows, as their
         // number changes, and how what uses their alpha is drawn.
         static VOLUMES: AtomicU32 = AtomicU32::new(0);
-        if std::env::var_os("SB4_PT_LOG").is_some() {
+        if log_on() {
             let drawn = |i: &usize| matches!(&frame.commands[*i], Command::Draw(d) if shadow_volume(&d.state));
             let others: Vec<usize> = (0..frame.commands.len()).filter(drawn).filter(|i| shadows.binary_search(i).is_err()).collect();
             if VOLUMES.swap(others.len() as u32, Ordering::Relaxed) != others.len() as u32 {
@@ -10611,7 +10653,7 @@ impl Renderer {
         }
         // Development aid: what was found, now and then.
         static FOUND: AtomicU32 = AtomicU32::new(0);
-        if std::env::var_os("SB4_PT_LOG").is_some() && FOUND.fetch_add(1, Ordering::Relaxed) % 300 == 0 {
+        if log_on() && FOUND.fetch_add(1, Ordering::Relaxed) % 300 == 0 {
             let draws = frame.commands.iter().filter(|c| matches!(c, Command::Draw(_))).count();
             let lit = traced.iter().filter(|t| matches!(t, Traced::Lit { .. })).count();
             let others = found.iter().filter(|x| x.2 != main).count();
@@ -10707,7 +10749,7 @@ impl Renderer {
         let view = [viewport[0] * across, viewport[1] * down, viewport[2] * across, viewport[3] * down];
         // Development aid: how much of the render target the scene's camera draws on.
         static VIEWS: AtomicU32 = AtomicU32::new(0);
-        if std::env::var_os("SB4_PT_LOG").is_some() && VIEWS.fetch_add(1, Ordering::Relaxed) % 300 == 0 {
+        if log_on() && VIEWS.fetch_add(1, Ordering::Relaxed) % 300 == 0 {
             let extent = self.efb_extent();
             eprintln!("[trace] the camera's viewport {viewport:?} is {view:?} of the render target's {}x{}", extent.width, extent.height);
         }
@@ -10741,7 +10783,8 @@ impl Renderer {
         // (The samplers go by the upscaler's bias, which the interface's draws leave off.)
         let bias = self.upscale_now.bias.to_bits();
         if self.units_bias != bias {
-            (self.units_bias, self.units_cache) = (bias, FastMap::default());
+            self.units_bias = bias;
+            self.units_cache.clear();
         }
         let world = world && self.eye_pass;
         if let Some(&units) = self.units_cache.get(&(draw.textures, data, world)) {
@@ -11571,6 +11614,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn interpolation_word_cache_resets_and_handles_colliding_slots() {
+        struct TestBlend(u32);
+        impl Blend for TestBlend {
+            fn words(&self) -> usize { 4096 }
+            fn fill(&self, _: &mut [u32]) {}
+            fn blocks(&self) -> &[Blocks] { &[] }
+            fn layout(&self) -> u32 { 0 }
+            fn word(&self, at: usize) -> Option<u32> {
+                (at < self.words()).then_some(self.0 + at as u32)
+            }
+        }
+        let mut table = Box::new([(0, 0); REMEMBERED]);
+        for start in [7, 42] {
+            let blend = TestBlend(start);
+            let cache = Remembering::new(&blend, &mut table);
+            assert_eq!(cache.word(0), Some(start));
+            assert_eq!(cache.word(2049), Some(start + 2049));
+            assert_eq!(cache.word(0), Some(start));
+            assert_eq!(cache.word(4096), None);
+        }
+    }
 
     #[test]
     fn the_next_frame_waits_for_the_present_the_setting_asks() {
