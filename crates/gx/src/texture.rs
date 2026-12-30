@@ -106,6 +106,42 @@ fn block16(dst: &mut [u8], w: usize, x0: usize, y0: usize, blk: &[u8], convert: 
     }
 }
 
+/// Four scanlines per tile row. For a level of complete tiles, choose
+/// the format once and avoid a division for every tile. Ignore a truncated
+/// last tile exactly as in the general decoder.
+fn tiled_rows<const BYTES: usize>(dst: &mut [u8], w: usize, src: &[u8], tile_width: usize, write: impl Fn(&mut [u8], usize, &[u8; BYTES])) {
+    for (rows, tiles) in dst.chunks_exact_mut(16 * w).zip(src.as_chunks::<BYTES>().0.chunks(w / tile_width)) {
+        for (col, tile) in tiles.iter().enumerate() {
+            write(&mut rows[4 * tile_width * col..], 4 * w, tile);
+        }
+    }
+}
+
+fn byte_tile(dst: &mut [u8], stride: usize, tile: &[u8; 32], color: impl Fn(u8) -> [u8; 4]) {
+    for (row, bytes) in tile.as_chunks::<8>().0.iter().enumerate() {
+        let at = row * stride;
+        dst[at..at + 32].copy_from_slice(bytes.map(&color).as_flattened());
+    }
+}
+
+fn ia4(v: u8) -> [u8; 4] {
+    let (a, l) = ((v >> 4) * 0x11, (v & 0xF) * 0x11);
+    [l, l, l, a]
+}
+
+/// RGBA8 holds a 4×4 tile as two planes, alpha/red then green/blue.
+fn rgba8_tile(dst: &mut [u8], stride: usize, tile: &[u8; 64]) {
+    for row in 0..4 {
+        let at = row * stride;
+        let ar = &tile[8 * row..8 * row + 8];
+        let gb = &tile[32 + 8 * row..40 + 8 * row];
+        dst[at..at + 16].copy_from_slice(&[
+            ar[1], gb[0], gb[1], ar[0], ar[3], gb[2], gb[3], ar[2],
+            ar[5], gb[4], gb[5], ar[4], ar[7], gb[6], gb[7], ar[6],
+        ]);
+    }
+}
+
 /// Decodes one mip level into `out` (RGBA8, row-major). `palette` holds big-endian entries.
 pub fn decode_level(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u8], tlut_format: u32, out: &mut Vec<u8>) {
     decode_level_with(fmt, width, height, src, palette, tlut_format, out, false);
@@ -145,6 +181,16 @@ fn decode_level_with(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u
     let table4: [[u8; 4]; 16] = if fmt == format::C4 && has_whole { std::array::from_fn(pal) } else { [[0; 4]; 16] };
     let table8: Option<[[u8; 4]; 256]> = (fmt == format::C8 && has_whole && w * h >= 256).then(|| std::array::from_fn(pal));
 
+    if has_whole && w.is_multiple_of(bw) && h.is_multiple_of(bh) {
+        match (fmt, &table8) {
+            (format::RGBA8, _) => return tiled_rows(dst, w, src, 4, rgba8_tile),
+            (format::I8, _) => return tiled_rows(dst, w, src, 8, |d, s, b| byte_tile(d, s, b, |v| [v; 4])),
+            (format::IA4, _) => return tiled_rows(dst, w, src, 8, |d, s, b| byte_tile(d, s, b, ia4)),
+            (format::C8, Some(colors)) => return tiled_rows(dst, w, src, 8, |d, s, b| byte_tile(d, s, b, |v| colors[v as usize])),
+            _ => {}
+        }
+    }
+
     for (n, blk) in src.chunks_exact(bytes).take(blocks_x * h.div_ceil(bh)).enumerate() {
         let (x0, y0) = ((n % blocks_x) * bw, (n / blocks_x) * bh);
         // Blocks wholly inside the picture, the usual case, are written a row at a time.
@@ -169,45 +215,14 @@ fn decode_level_with(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u
                     }
                 }
             }
-            // 8×4 texels, a byte each.
             format::I8 | format::C8 | format::IA4 if whole => {
-                for (row, bytes) in blk.as_chunks::<8>().0.iter().enumerate() {
-                    let range = row_of(row, x0, 8);
-                    let output = &mut dst[range];
-                    // Select the format once per row. A complete C8 table needs
-                    // neither a bounds check nor a fallback for each pixel.
-                    match (fmt, &table8) {
-                        (format::C8, Some(colors)) => {
-                            for (texel, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(bytes) {
-                                texel.copy_from_slice(&colors[v as usize]);
-                            }
-                        }
-                        (format::C8, None) => {
-                            for (texel, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(bytes) {
-                                texel.copy_from_slice(&pal(v as usize));
-                            }
-                        }
-                        (format::I8, _) => {
-                            for (texel, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(bytes) {
-                                texel.fill(v);
-                            }
-                        }
-                        _ => {
-                            for (texel, &v) in output.as_chunks_mut::<4>().0.iter_mut().zip(bytes) {
-                                let (a, l) = ((v >> 4) * 0x11, (v & 0xF) * 0x11);
-                                texel.copy_from_slice(&[l, l, l, a]);
-                            }
-                        }
-                    }
-                }
-            }
-            format::RGBA8 if whole => {
-                for row in 0..4 {
-                    let range = row_of(row, x0, 4);
-                    for (col, texel) in dst[range].chunks_exact_mut(4).enumerate() {
-                        let i = row * 4 + col;
-                        texel.copy_from_slice(&[blk[2 * i + 1], blk[32 + 2 * i], blk[32 + 2 * i + 1], blk[2 * i]]);
-                    }
+                let out = &mut dst[(y0 * w + x0) * 4..];
+                let tile = blk.try_into().unwrap();
+                match (fmt, &table8) {
+                    (format::C8, Some(colors)) => byte_tile(out, 4 * w, tile, |v| colors[v as usize]),
+                    (format::C8, None) => byte_tile(out, 4 * w, tile, |v| pal(v as usize)),
+                    (format::I8, _) => byte_tile(out, 4 * w, tile, |v| [v; 4]),
+                    _ => byte_tile(out, 4 * w, tile, ia4),
                 }
             }
             format::I4 | format::C4 => {
@@ -232,9 +247,11 @@ fn decode_level_with(fmt: u32, width: u32, height: u32, src: &[u8], palette: &[u
             }
             format::IA4 => {
                 for (i, &v) in blk.iter().enumerate() {
-                    let (a, l) = ((v >> 4) * 0x11, (v & 0xF) * 0x11);
-                    put!(x0 + i % 8, y0 + i / 8, [l, l, l, a]);
+                    put!(x0 + i % 8, y0 + i / 8, ia4(v));
                 }
+            }
+            format::RGBA8 if whole => {
+                rgba8_tile(&mut dst[(y0 * w + x0) * 4..], 4 * w, blk.try_into().unwrap());
             }
             format::RGBA8 => {
                 for i in 0..16 {
@@ -925,6 +942,24 @@ mod tests {
                         decode_level_with(fmt, w, h, &src, &palette, tlut_format, &mut slow, true);
                         assert!(fast == slow, "format {fmt} {w}x{h}, palette of {}, TLUT format {tlut_format}", palette.len());
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tiled_levels_keep_the_prefix_and_skip_incomplete_tiles() {
+        let data: Vec<_> = (0..2048).map(|i| (i * 73) as u8).collect();
+        for fmt in [format::C8, format::I8, format::IA4, format::RGBA8] {
+            for (w, h) in [(0, 4), (4, 0), (32, 8), (33, 9)] {
+                let size = level_size(fmt, w, h) as usize;
+                for len in [0, 31, 64, size.saturating_sub(1), size, size + 64] {
+                    let src = &data[..len];
+                    let mut fast = vec![1, 2, 3];
+                    let mut slow = fast.clone();
+                    decode_level(fmt, w, h, src, &data[..512], 1, &mut fast);
+                    decode_level_with(fmt, w, h, src, &data[..512], 1, &mut slow, true);
+                    assert_eq!(fast, slow, "format {fmt} {w}x{h}, {len} bytes");
                 }
             }
         }
