@@ -2,18 +2,14 @@
 # names or the newest in the SDK (ANDROID_HOME, or where Android Studio puts it), and sets NDK,
 # NDK_BIN (its programs for this system) and ANDROID_NDK_HOME (for cargo-ndk); and GENERATOR, what
 # CMake writes its build for: Ninja where it is installed (the SDK's CMake brings it), else make.
+. "$HERE/sdk.sh"
 if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  case "$(uname -s)" in
-    Darwin) SDK_DEFAULT="$HOME/Library/Android/sdk" ;;
-    MINGW* | MSYS* | CYGWIN*) SDK_DEFAULT="$(cygpath "${LOCALAPPDATA:-$HOME/AppData/Local}")/Android/Sdk" ;;
-    *) SDK_DEFAULT="$HOME/Android/Sdk" ;;
-  esac
-  SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$SDK_DEFAULT}}
-  ANDROID_NDK_HOME=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1)
-  if [ -z "$ANDROID_NDK_HOME" ]; then
-    echo "Android's NDK was not found in $SDK/ndk: install it in Android Studio's SDK Manager, or set ANDROID_NDK_HOME to its folder" >&2
+  version=$(newest_android_tool "$ANDROID_HOME/ndk" build/cmake/android.toolchain.cmake) || version=
+  if [ -z "$version" ]; then
+    echo "Install the Android NDK in $ANDROID_HOME/ndk or set ANDROID_NDK_HOME to its folder" >&2
     exit 1
   fi
+  ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$version"
 fi
 export ANDROID_NDK_HOME
 NDK=$ANDROID_NDK_HOME
