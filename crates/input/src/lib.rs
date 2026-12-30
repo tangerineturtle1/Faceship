@@ -1849,6 +1849,15 @@ pub fn touch_shown(shown: bool) {
     with_host(|h| h.fingers_shown = shown);
 }
 
+/// Publish prompt visibility at the same time as we read which controls
+/// to draw. Gamepad polling and the renderer share the input lock.
+pub fn update_touch_visibility() -> bool {
+    with_host(|h| {
+        h.fingers_shown = h.touch_wanted();
+        h.fingers_shown
+    })
+}
+
 /// A finger landed on the picture, which the pointer goes to (`at` as in [`cursor`]).
 pub fn touch_lands(at: [f32; 2]) {
     with_host(|h| {

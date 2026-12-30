@@ -79,6 +79,13 @@ fn sat16(v: i64) -> i16 {
 
 /// Multiplies a buffer by an unsigned fixed-point volume with `int_bits` integer bits.
 fn apply_volume(buf: &mut Buffer, vol: u16, int_bits: u32) {
+    if u32::from(vol) == 1 << (16 - int_bits) {
+        return;
+    }
+    if vol == 0 {
+        buf.fill(0);
+        return;
+    }
     for s in buf.iter_mut() {
         let v = (*s as i32 * vol as i32) >> (16 - int_bits);
         *s = sat16(v as i64);
@@ -100,6 +107,9 @@ fn add_with_ramp(dst: &mut Buffer, src: &Buffer, mut vol: i32, step: i32) -> i32
 
 /// Adds `src` into `dst` with a 1.15 volume.
 fn add_with_volume(dst: &mut [i16], src: &[i16], vol: i16) {
+    if vol == 0 {
+        return;
+    }
     for (d, &s) in dst.iter_mut().zip(src) {
         let v = (s as i32 * vol as i32) >> 15;
         *d = sat16(*d as i64 + v.clamp(-0x8000, 0x7FFF) as i64);
@@ -488,11 +498,9 @@ impl Renderer {
     }
 
     pub fn finalize_frame(&mut self, mem: Mem) {
-        let mut sides = [Buf::FrontLeft, Buf::FrontRight].to_vec();
-        if self.surround != Surround::Off {
-            sides.extend([Buf::BackLeft, Buf::BackRight]);
-        }
-        for buf in sides {
+        let sides = [Buf::FrontLeft, Buf::FrontRight, Buf::BackLeft, Buf::BackRight];
+        let channels = if self.surround == Surround::Off { 2 } else { 4 };
+        for &buf in &sides[..channels] {
             apply_volume(&mut self.bufs[buf as usize], self.output_volume, 4);
         }
         match self.surround {

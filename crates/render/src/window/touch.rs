@@ -84,7 +84,8 @@ pub(super) fn show(input: &InputSettings, menu_open: bool) -> Option<Shown> {
     let screen = SCREEN.with(|s| s.get())?;
     play_script(screen);
     let (size, insets) = (screen.size(), screen.insets());
-    let (wanted, menu) = (sb4_input::touch_wanted(), sb4_input::menu_pick());
+    // Keep the game prompts in place under the settings screen.
+    let (wanted, menu) = (sb4_input::update_touch_visibility(), sb4_input::menu_pick());
     let places = (wanted && !menu_open).then(|| layout(size, insets, input.touch_size));
     let held = FINGERS.with(|f| {
         let touch = &mut f.borrow_mut().touch;
@@ -92,8 +93,6 @@ pub(super) fn show(input: &InputSettings, menu_open: bool) -> Option<Shown> {
         touch.held()
     });
     sb4_input::touch_held(held);
-    // (Under the settings menu the game's prompts stay as they were.)
-    sb4_input::touch_shown(wanted);
     places.map(|places| Shown { places, menu, held, opacity: input.touch_opacity, size, pixels_per_point: screen.scale })
 }
 
@@ -154,6 +153,9 @@ fn script(text: &str) -> Vec<Scripted> {
 fn play_script(screen: Screen) {
     let due: Vec<(u64, Did, [f32; 2])> = FINGERS.with(|f| {
         let Fingers { touch, start, script } = &mut *f.borrow_mut();
+        if script.is_empty() {
+            return Vec::new();
+        }
         let now = start.elapsed().as_secs_f64();
         let place = |scripted: &Scripted| match scripted.on {
             Some(control) => {

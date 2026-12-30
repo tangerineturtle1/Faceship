@@ -82,16 +82,21 @@ impl OneShots {
             self.gain = Some(gain);
             return;
         }
+        // The device rate can change between callbacks, never inside one.
+        let mut steps = [0.0; MAX_VOICES];
+        for (step, voice) in steps.iter_mut().zip(&self.voices) {
+            *step = voice.sound.rate as f64 / rate as f64;
+        }
         let mut now = self.gain.unwrap_or(gain);
         for frame in out.iter_mut() {
             if now != gain {
                 now += (gain - now).clamp(-GAIN_STEP, GAIN_STEP);
             }
             let mut sum = 0.0;
-            for voice in &mut self.voices {
+            for (voice, &step) in self.voices.iter_mut().zip(&steps) {
                 if voice.position < voice.sound.samples.len() as f64 {
                     sum += voice.value() * voice.sound.level;
-                    voice.position += voice.sound.rate as f64 / rate as f64;
+                    voice.position += step;
                 }
             }
             *frame = [frame[0] + sum * now, frame[1] + sum * now];

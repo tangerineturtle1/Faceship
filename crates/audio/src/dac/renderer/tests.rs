@@ -114,6 +114,22 @@ fn a_pcm16_voice_mixes_into_its_channel_and_reaches_the_output() {
 }
 
 #[test]
+fn volume_shortcuts_preserve_every_signed_sample() {
+    for bits in [1, 4] {
+        for first in (i16::MIN as i32..=i16::MAX as i32).step_by(FRAME) {
+            let original = std::array::from_fn(|i| (first + i as i32) as i16);
+            let mut buf = original;
+            apply_volume(&mut buf, 1 << (16 - bits), bits);
+            assert_eq!(buf, original);
+            add_with_volume(&mut buf, &original, 0);
+            assert_eq!(buf, original);
+            apply_volume(&mut buf, 0, bits);
+            assert_eq!(buf, [0; FRAME]);
+        }
+    }
+}
+
+#[test]
 fn output_volume_is_four_point_twelve() {
     let (mem, mut r) = setup();
     put_pcm16(mem, 0, &[0x4000; 0x100]);
