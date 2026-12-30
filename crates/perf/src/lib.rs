@@ -401,15 +401,18 @@ mod tests {
         let mut h = Handover::default();
         h.begin();
         h.end(true);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let t = idle_begin();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        idle_end(t);
+        // A 20 ms sleep can take arbitrarily long on a busy test host. Check
+        // the real idle counter, then give the handover exactly 20 ms of work.
+        let idle = idle_begin().expect("measuring");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        idle_end(Some(idle));
+        let idle_us = (IDLE_NS.load(Ordering::Relaxed) - h.idle_at_last_end) / 1000;
+        assert!(idle_us >= 1_000);
         h.begin();
+        h.last_end = h.began.unwrap() - std::time::Duration::from_micros(idle_us + 20_000);
         h.end(true);
         let busy = game_frames(0).last().unwrap().busy_us;
-        // Of the 40 ms between the hand-overs, 20 were spent idle.
-        assert!((15_000..35_000).contains(&busy), "busy {busy} us");
+        assert_eq!(busy, 20_000);
         set_mode(OFF);
     }
 
