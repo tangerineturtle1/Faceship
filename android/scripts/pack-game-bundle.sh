@@ -46,7 +46,7 @@ echo "$GAME_ID" | LC_ALL=C grep -Eq '^[A-Z0-9]{6}$' || die "boot.bin's game ID '
 
 nm_tool() {
   # (In a shell of its own: it ends the script that reads it where there is no NDK.)
-  BIN=$( (. "$(dirname "$0")/../ndk.sh" && echo "$NDK_BIN") 2>/dev/null || true)
+  BIN=$( (HERE="$(dirname "$0")/.." && . "$HERE/ndk.sh" && echo "$NDK_BIN") 2>/dev/null || true)
   [ -n "$BIN" ] && [ -x "$BIN/llvm-nm" ] && { echo "$BIN/llvm-nm"; return; }
   command -v llvm-nm || command -v nm || die "needs nm (the Android NDK's llvm-nm, or binutils)"
 }
