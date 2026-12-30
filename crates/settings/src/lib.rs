@@ -140,6 +140,12 @@ impl From<std::io::Error> for SettingsError {
     }
 }
 
+/// A launcher retry after an access violation during Streamline device setup.
+/// The override only applies to the renderer in that one child process.
+pub const RETRY_WITHOUT_DLSS: &str = "SB4_RETRY_WITHOUT_DLSS";
+pub const DLSS_START: &str = "[render] Starting DLSS device setup for process";
+pub const DLSS_END: &str = "[render] Finished DLSS device setup for process";
+
 /// The folder dumped textures go to (see [`Settings::texture_dump_dir`]).
 pub const TEXTURE_DUMP_DIR_NAME: &str = "texture-dump";
 

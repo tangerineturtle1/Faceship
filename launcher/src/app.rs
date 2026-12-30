@@ -634,6 +634,8 @@ pub struct LauncherApp {
     shuffle_failed: u32,
     /// The game we started, while it runs. The launcher stays open behind it.
     child: Option<Child>,
+    /// A calibration and a recovery launch must never retry themselves.
+    can_retry_dlss: bool,
     /// The game, where the app started it.
     in_app: Option<InApp>,
     /// The screen is kept from going dark, for what is under way.
@@ -730,6 +732,14 @@ impl Leaving {
 
 /// How long the process of a game the app was asked to start may take to be there, in seconds.
 const APP_GAME_STARTS_WITHIN: f64 = 10.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GameStart {
+    Play,
+    Calibrate,
+    Restart,
+    RecoverDlss,
+}
 
 /// The game the app has started, in an activity over the launcher's.
 struct InApp {
@@ -857,6 +867,7 @@ impl LauncherApp {
             in_app: None,
             kept_awake: false,
             game_started: std::time::SystemTime::now(),
+            can_retry_dlss: false,
             frame: 0,
             next_check: 0.0,
             screenshot_requested: false,
@@ -1102,6 +1113,11 @@ impl LauncherApp {
                 self.leaving_pid = Some(child.id());
             }
             if !matches!(ended, Ok(None)) || leaving {
+                // Only an access violation during this process's DLSS setup.
+                // A normal error, an old log or a crash in gameplay stays visible.
+                let recover = self.can_retry_dlss
+                    && matches!(&ended, Ok(Some(status)) if status.code() == Some(0xC000_0005u32 as i32))
+                    && interrupted_dlss_setup(&game_log_path(&self.state.settings_path), child.id());
                 let child = self.child.take();
                 // (Linux keeps a process that has ended until it is waited for.)
                 #[cfg(not(any(windows, target_os = "macos")))]
@@ -1115,9 +1131,9 @@ impl LauncherApp {
                 ctx.request_repaint();
                 // Restart Game, chosen in the game's settings menu: started again from here,
                 // the launcher staying behind it as it was.
-                let restart = leaving || matches!(&ended, Ok(Some(status)) if status.code() == Some(sb4_settings::RESTART_EXIT_CODE));
+                let restart = recover || leaving || matches!(&ended, Ok(Some(status)) if status.code() == Some(sb4_settings::RESTART_EXIT_CODE));
                 if restart {
-                    self.start_game(now, false, true);
+                    self.start_game(now, if recover { GameStart::RecoverDlss } else { GameStart::Restart });
                     if self.child.is_some() {
                         return;
                     }
@@ -1229,13 +1245,14 @@ impl LauncherApp {
 
     /// Saves the settings and starts the game, or explains what is missing.
     fn play(&mut self, now: f64) {
-        self.start_game(now, false, false);
+        self.start_game(now, GameStart::Play);
     }
 
-    /// Starts the game; with `calibrate`, only to show the HDR calibration on the game's own
-    /// screen (the launcher's window is not HDR), after which it ends by itself. With `again`, it
-    /// is the one that just ended, started again (Restart Game), from the same files.
-    fn start_game(&mut self, now: f64, calibrate: bool, again: bool) {
+    /// Calibration uses the game's HDR window. Restarts and the single
+    /// recovery attempt reuse the same files, preserving the previous log.
+    fn start_game(&mut self, now: f64, how: GameStart) {
+        let calibrate = how == GameStart::Calibrate;
+        let again = matches!(how, GameStart::Restart | GameStart::RecoverDlss);
         if let Some(host) = self.state.host.clone() {
             return self.play_in_app(&host, now, calibrate, again);
         }
@@ -1270,6 +1287,10 @@ impl LauncherApp {
             again,
             Some((prepared, checked - prepared)),
         );
+        if how == GameStart::RecoverDlss {
+            command.env(sb4_settings::RETRY_WITHOUT_DLSS, "1");
+            self.state.show_toast("DLSS stopped during startup. Trying once without it.", now);
+        }
         self.leaving.clear();
         #[cfg(not(any(windows, target_os = "macos")))]
         let pipe = launcher_pipe(&mut command);
@@ -1289,6 +1310,7 @@ impl LauncherApp {
                     drop(writer);
                     wake_when_ended(child.id(), reader, &self.leaving, self.ctx.clone());
                 }
+                self.can_retry_dlss = cfg!(windows) && matches!(how, GameStart::Play | GameStart::Restart);
                 self.child = Some(child);
                 self.game_started = std::time::SystemTime::now();
                 self.state.game_running = true;
@@ -2347,6 +2369,21 @@ fn round_window(window: Option<isize>) {
 #[cfg(not(windows))]
 fn round_window(_window: Option<isize>) {}
 
+/// The startup markers include the child's PID so another session's log
+/// cannot trigger a retry. A partial read must not hide a completion marker.
+fn interrupted_dlss_setup(log: &Path, pid: u32) -> bool {
+    use std::io::Read;
+    const LIMIT: u64 = 1024 * 1024;
+    let Ok(file) = std::fs::File::open(log) else { return false };
+    let mut bytes = Vec::new();
+    if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > LIMIT {
+        return false;
+    }
+    let start = format!("{} {pid}", sb4_settings::DLSS_START);
+    let end = format!("{} {pid}", sb4_settings::DLSS_END);
+    String::from_utf8_lossy(&bytes).lines().rev().find(|&line| line == start || line == end) == Some(start.as_str())
+}
+
 /// Where the game's messages go when the launcher starts it: `game.log` beside the settings.
 fn game_log_path(settings_path: &Path) -> PathBuf {
     settings_path
@@ -2919,7 +2956,7 @@ impl LauncherApp {
             self.play(now);
         }
         if std::mem::take(&mut self.state.calibrate_hdr) {
-            self.start_game(now, true, false);
+            self.start_game(now, GameStart::Calibrate);
         }
         if std::mem::take(&mut self.state.want_show_game) {
             self.show_game(now);
@@ -3011,6 +3048,21 @@ mod tests {
             assert!(lines(0xC000_0135).contains("Exit code 0xC0000135"), "{}", lines(0xC000_0135));
             assert!(lines(1).contains("Exit code 1 "), "{}", lines(1));
         }
+    }
+
+    #[test]
+    fn only_the_current_process_can_leave_dlss_setup_unfinished() {
+        let log = std::env::temp_dir().join(format!("sb4-dlss-start-{}.log", std::process::id()));
+        let start = format!("{} 74\r\n[render] graphics card: NVIDIA\r\n", sb4_settings::DLSS_START);
+        std::fs::write(&log, &start).unwrap();
+        assert!(interrupted_dlss_setup(&log, 74));
+        assert!(!interrupted_dlss_setup(&log, 7));
+        std::fs::write(&log, format!("{start}{} 74\n[crash] later fault\n", sb4_settings::DLSS_END)).unwrap();
+        assert!(!interrupted_dlss_setup(&log, 74));
+        std::fs::write(&log, format!("{start}{}", "x".repeat(1024 * 1024))).unwrap();
+        assert!(!interrupted_dlss_setup(&log, 74));
+        std::fs::remove_file(&log).unwrap();
+        assert!(!interrupted_dlss_setup(&log, 74));
     }
 
     #[test]

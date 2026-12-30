@@ -3998,8 +3998,20 @@ impl Renderer {
         overlay: Overlay,
         host: Option<&dyn crate::gpu::VulkanHost>,
     ) -> Result<Renderer> {
-        // Frame generation, where it goes with the upscaler (not in VR).
+        // A native fault can kill the process before Streamline returns any
+        // error. The launcher gets one retry without loading it. Leave the
+        // player's saved settings and the next normal launch alone.
         use sb4_settings::FrameGeneration as Generation;
+        let mut settings = settings;
+        let mut starting_dlss = cfg!(windows) && host.is_none() && settings.upscaler == sb4_settings::Upscaler::Dlss;
+        if starting_dlss && std::env::var_os(sb4_settings::RETRY_WITHOUT_DLSS).as_deref() == Some(std::ffi::OsStr::new("1")) {
+            eprintln!("[render] Retrying without DLSS after a crash during device setup. See game.previous.log.");
+            settings.upscaler = sb4_settings::Upscaler::Off;
+            settings.frame_generation = Generation::Off;
+            settings.path_tracing.ray_reconstruction = false;
+            starting_dlss = false;
+        }
+        // Frame generation, where it goes with the upscaler (not in VR).
         let generation = match host {
             None if settings.frame_generation.works_with(settings.upscaler) => settings.frame_generation,
             _ => Generation::Off,
@@ -4019,6 +4031,9 @@ impl Renderer {
                 }
             };
         // An upscaler kit is loaded first: XeSS needs more of the instance and device.
+        if starting_dlss {
+            eprintln!("{} {}", sb4_settings::DLSS_START, std::process::id());
+        }
         let backend = if host.is_some() { None } else { upscale::Backend::find(settings.upscaler, settings.kits.as_deref(), dlss_generation) };
         // (Said, as the one that is on is: a session that started with none, its upscaler chosen in
         // the menu meanwhile, was path traced whole at 5120 by 2160, and its log did not tell.)
@@ -4034,7 +4049,11 @@ impl Renderer {
             _ => None,
         };
         sb4_perf::milestone("upscaler kit loaded");
-        let gpu = Gpu::new(window, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some())?;
+        let gpu = Gpu::new(window, validation, host, &settings.gpu, backend.as_ref().and_then(upscale::Backend::needs), framegen.is_some());
+        if starting_dlss {
+            eprintln!("{} {}", sb4_settings::DLSS_END, std::process::id());
+        }
+        let gpu = gpu?;
         sb4_perf::milestone("Vulkan device made");
         // (Dropped before the device where a later step fails, as what is made from here on is:
         // Streamline shuts down while its device is there.)
