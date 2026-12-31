@@ -214,9 +214,8 @@ mod mac {
     /// Per-thread processor time, read through the process's list of threads.
     #[derive(Default)]
     struct Threads {
-        /// For each thread of this process by its system-wide number: its name, and its processor
-        /// time at the last sample.
-        known: HashMap<u64, (String, u64)>,
+        /// Processor time at the last sample, by system-wide thread ID.
+        known: HashMap<u64, u64>,
     }
 
     impl Threads {
@@ -254,17 +253,15 @@ mod mac {
                 };
                 if read {
                     let (id, total) = (identity.thread_id, micros(basic.user_time) + micros(basic.system_time));
-                    let name = match self.known.get(&id) {
-                        Some((name, _)) => name.clone(),
-                        None => Self::name(thread, id),
-                    };
-                    if let Some((_, before)) = self.known.get(&id) {
+                    if let Some(before) = self.known.get(&id) {
                         let share = total.saturating_sub(*before) as f32 * 100.0 / wall_micros.max(1) as f32;
                         if best.as_ref().is_none_or(|(b, _)| share > *b) {
-                            best = Some((share.min(100.0), name.clone()));
+                            // Mach can report a new thread before pthread sets its
+                            // name. Read the current name while we hold the port.
+                            best = Some((share.min(100.0), Self::name(thread, id)));
                         }
                     }
-                    seen.insert(id, (name, total));
+                    seen.insert(id, total);
                 }
                 // SAFETY: the port was handed over by `task_threads`.
                 unsafe { mach_port_deallocate(mach_task_self_, thread) };
