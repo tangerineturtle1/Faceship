@@ -4,7 +4,7 @@
 # (`default-members`), and `sb4 android` builds it (see PLAN.md, "Android").
 [package]
 name = "sb4-game-android"
-version = "1.1.5"
+version = "1.1.6"
 edition = "2024"
 
 [lib]

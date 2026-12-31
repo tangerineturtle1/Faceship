@@ -5408,11 +5408,11 @@ dependencies = [
 
 [[package]]
 name = "sb4-assets"
-version = "1.1.5"
+version = "1.1.6"
 
 [[package]]
 name = "sb4-gx"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "sb4-hd",
  "sb4-runtime",
@@ -5420,7 +5420,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-hd"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "bcdec_rs",
  "png 0.17.16",
@@ -5429,7 +5429,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-hd-pack"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "burn",
  "half",
@@ -5446,7 +5446,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-kits"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "flate2",
  "sb4-hd",
@@ -5458,7 +5458,7 @@ dependencies = [
 
 [[package]]
 name = "sb4-runtime"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "libc",
 ]
