@@ -343,6 +343,29 @@ fn the_player_choosing_other_files_during_the_build_is_told_when_it_ends() {
     assert_eq!(h.state.updates.change.asking, Some(Region::Japan));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_cached_program_still_requires_rebuilding_the_signed_app() {
+    let mut h = harness_for("bundle-cache", Region::Europe);
+    let root = sources(&mut h, Region::NorthAmerica);
+    let programs = crate::updates::change::programs_in(&root);
+    put(&programs.program(), &program_for(Region::Europe));
+    programs.keep(Region::Europe, "same sources").unwrap();
+    put(&programs.program(), &program_for(Region::NorthAmerica));
+    programs.keep(Region::NorthAmerica, "same sources").unwrap();
+    assert!(programs.can_change_to(Region::Europe));
+
+    let bundled = root.join("target/release/FaceShip.app/Contents/MacOS/sb4-game");
+    put(&bundled, &program_for(Region::NorthAmerica));
+    h.state.game_exe = bundled.clone();
+    h.state.updates.change.built.region_now(&bundled);
+    h.state.updates.change.commands_override = Some(vec![fake_build(&h, None)]);
+    assert_eq!(h.state.prepare_play(h.time, false), None);
+    assert_eq!(h.state.updates.change.asking, Some(Region::Europe));
+    assert!(!h.state.updates.change.running());
+    assert_eq!(std::fs::read(bundled).unwrap(), program_for(Region::NorthAmerica));
+}
+
 #[test]
 fn a_program_kept_for_the_version_is_put_in_place_at_once_without_a_question() {
     let mut h = harness_for("quick", Region::Europe);

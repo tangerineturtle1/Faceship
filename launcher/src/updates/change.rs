@@ -340,7 +340,11 @@ impl State {
         let programs = programs_in(&root);
         // The program the launcher starts must be the one the build writes, or the change would not
         // be the one that is played (the app on a Mac is made again by the build itself).
-        if !cfg!(target_os = "macos") && !same_file(&programs.program(), &self.game_exe) {
+        // An unbundled Mac checkout runs the ordinary game executable. Only
+        // the app generated from these sources has a separate signed copy.
+        let bundled = cfg!(target_os = "macos")
+            && same_file(&root.join("target/release/FaceShip.app/Contents/MacOS/sb4-game"), &self.game_exe);
+        if !bundled && !same_file(&programs.program(), &self.game_exe) {
             return Err(vec![
                 "The game's program is not where the build puts it, so changing it would".into(),
                 format!("not change the one that starts: {}", self.game_exe.display()),
@@ -349,7 +353,7 @@ impl State {
         let files = Files::beside(&self.settings_path);
         // The program kept for the version, from the same sources, is put in place at once. (Not on a
         // Mac, where the app has to be made again with it.)
-        if !cfg!(target_os = "macos") && programs.can_change_to(to) {
+        if !bundled && programs.can_change_to(to) {
             return Ok(Plan { to, files, programs, how: How::BringBack });
         }
         let folder = self.folder_to_build_from().map_err(|why| vec![why])?;
@@ -371,7 +375,7 @@ impl State {
         let mut env = cargo_env(&cargo, &root);
         // From inside the app the build must make the app again, or the game that starts is the old one.
         #[cfg(target_os = "macos")]
-        if std::env::current_exe().is_ok_and(|exe| sb4_settings::app_bundle(&exe).is_some()) {
+        if bundled || std::env::current_exe().is_ok_and(|exe| sb4_settings::app_bundle(&exe).is_some()) {
             env.push(("SB4_APP_REQUIRED".to_string(), "1".to_string()));
         }
         // The build tool first: its program may be missing, or older than the sources (cargo knows,
